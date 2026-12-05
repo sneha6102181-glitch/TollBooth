@@ -9,19 +9,21 @@ CTX         := kind-$(CLUSTER)
 KUBECTL     := kubectl --context $(CTX)
 TF          := terraform -chdir=infra/kind
 LLAMA_IMAGE := ghcr.io/ggml-org/llama.cpp:server-b13004
+REGISTRY    ?= ghcr.io/sneha6102181-glitch
+GATEWAY_IMG := $(REGISTRY)/tollbooth-gateway:dev
 
 export CTX
 
 ##@ Lifecycle
 .PHONY: up down
-up: check-tools models cluster images serving secrets data ## Build everything from zero
+up: check-tools models cluster images serving secrets data gateway ## Build everything from zero
 	@echo "Tollbooth is up. Try: make smoke"
 
 down: ## Destroy the local cluster (models stay cached in .cache/)
 	$(TF) destroy -auto-approve -input=false
 
 ##@ Building blocks
-.PHONY: check-tools models cluster images serving secrets data
+.PHONY: check-tools models cluster images serving secrets data gateway-image gateway
 check-tools: ## Verify prerequisites and Docker memory
 	@./scripts/check-tools.sh
 
@@ -48,10 +50,30 @@ data: ## Deploy Postgres + Valkey
 	$(KUBECTL) -n data rollout status statefulset/postgres --timeout=180s
 	$(KUBECTL) -n data rollout status deploy/valkey --timeout=120s
 
+gateway-image: ## Build the gateway image and load it into kind
+	docker build -q -t $(GATEWAY_IMG) --build-arg VERSION=$$(git rev-parse --short HEAD) gateway
+	@CLUSTER=$(CLUSTER) ./scripts/kind-load.sh $(GATEWAY_IMG)
+
+gateway: gateway-image ## Deploy the gateway (init container seeds teams + key hashes)
+	$(KUBECTL) apply -k deploy/apps/gateway
+	@# :dev tag is reused across builds, so force new pods to pick up the new image
+	$(KUBECTL) -n gateway rollout restart deploy/gateway
+	$(KUBECTL) -n gateway rollout status deploy/gateway --timeout=180s
+
+##@ Test
+.PHONY: test test-race
+test: ## Gateway unit tests
+	cd gateway && go vet ./... && go test -count=1 ./...
+
+test-race: ## Gateway tests with -race in a Linux container (race detector needs cgo)
+	MSYS_NO_PATHCONV=1 docker run --rm -v "$(CURDIR)/gateway:/src:ro" -v tb-gomod:/go/pkg/mod -w /src \
+	  -e GOFLAGS=-buildvcs=false golang:1.27 go test -race -count=1 ./...
+
 ##@ Verify
 .PHONY: smoke status
-smoke: ## End-to-end check of the model pools
+smoke: ## End-to-end checks: model pools + gateway
 	@./scripts/smoke-serving.sh
+	@./scripts/smoke-gateway.sh
 
 status: ## Pods, resource usage
 	@$(KUBECTL) get pods -A -o wide | grep -v kube-system || true

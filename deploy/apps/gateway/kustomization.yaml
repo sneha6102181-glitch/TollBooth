@@ -1,0 +1,11 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: gateway
+resources:
+  - namespace.yaml
+  - deployment.yaml
+# Content-hashed name: editing teams.yaml changes the pod template, which
+# triggers a rollout, which re-runs the seed init container. No manual step.
+configMapGenerator:
+  - name: gateway-teams
+    files: [teams.yaml]

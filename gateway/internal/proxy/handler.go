@@ -264,7 +264,7 @@ func (h *Handler) reserve(w http.ResponseWriter, ctx context.Context, c *call, t
 		return nil, false
 	}
 	w.Header().Set("X-Tollbooth-Budget-Limit", strconv.FormatInt(hard, 10))
-	w.Header().Set("X-Tollbooth-Budget-Used", strconv.FormatInt(res.Used, 10))
+	w.Header().Set("X-Tollbooth-Budget-Committed", strconv.FormatInt(res.Used, 10))
 	h.m.BudgetUsed.WithLabelValues(team.ID).Set(float64(res.Used))
 	if !res.Allowed {
 		msg := fmt.Sprintf("team %q has used its monthly token budget (%d of %d tokens). Ask the platform team to raise it, or wait for the next month.",

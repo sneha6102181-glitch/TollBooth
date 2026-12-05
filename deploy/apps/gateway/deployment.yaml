@@ -1,0 +1,118 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: gateway
+  labels: { app.kubernetes.io/name: gateway, app.kubernetes.io/part-of: tollbooth }
+spec:
+  replicas: 2    # stateless: all shared state is in Valkey/Postgres, so replicas are interchangeable
+  revisionHistoryLimit: 5
+  selector:
+    matchLabels: { app.kubernetes.io/name: gateway }
+  strategy:
+    type: RollingUpdate
+    rollingUpdate: { maxSurge: 1, maxUnavailable: 0 }
+  template:
+    metadata:
+      labels: { app.kubernetes.io/name: gateway, app.kubernetes.io/part-of: tollbooth }
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      # > the gateway's 30s graceful shutdown, so in-flight budgets get settled
+      terminationGracePeriodSeconds: 40
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile: { type: RuntimeDefault }
+      initContainers:
+        # Idempotent: runs migrations (advisory-locked) and upserts teams + API key
+        # hashes on every rollout. An init container rather than a Job because Jobs
+        # are immutable and would need delete-and-recreate on every config change.
+        # Only this container mounts the plaintext keys; the gateway never sees them.
+        - name: seed
+          image: ghcr.io/sneha6102181-glitch/tollbooth-gateway:dev
+          imagePullPolicy: IfNotPresent
+          args: [seed, --teams, /config/teams.yaml, --keys, /secrets/api-keys.env]
+          env:
+            - name: DATABASE_URL
+              valueFrom: { secretKeyRef: { name: gateway-backends, key: DATABASE_URL } }
+          resources:
+            requests: { cpu: 10m, memory: 32Mi }
+            limits: { cpu: 200m, memory: 64Mi }
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: [ALL] }
+          volumeMounts:
+            - { name: teams, mountPath: /config, readOnly: true }
+            - { name: keys, mountPath: /secrets, readOnly: true }
+      containers:
+        - name: gateway
+          image: ghcr.io/sneha6102181-glitch/tollbooth-gateway:dev
+          imagePullPolicy: IfNotPresent
+          env:
+            - name: UPSTREAMS
+              value: >-
+                qwen2.5-0.5b-instruct|chat|http://llm-chat.serving.svc:8080,
+                qwen2.5-1.5b-instruct|batch|http://llm-batch.serving.svc:8080
+            - { name: REDIS_ADDR, value: "valkey.data.svc:6379" }
+            - { name: DEFAULT_MAX_TOKENS, value: "256" }
+            - { name: MAX_TOKENS_CAP, value: "2048" }
+            - { name: CACHE_TTL, value: "1h" }
+            - { name: FAIL_OPEN, value: "false" }   # ADR-0004: budgets are a control, fail closed
+            - { name: UPSTREAM_TIMEOUT, value: "180s" }
+          envFrom:
+            - secretRef: { name: gateway-backends }   # DATABASE_URL, REDIS_PASSWORD
+          ports:
+            - { name: http, containerPort: 8080 }
+            - { name: metrics, containerPort: 9090 }
+          resources:
+            requests: { cpu: 50m, memory: 48Mi }
+            limits: { cpu: "1", memory: 128Mi }
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: [ALL] }
+          readinessProbe:
+            httpGet: { path: /readyz, port: http }
+            periodSeconds: 5
+          livenessProbe:
+            httpGet: { path: /healthz, port: http }
+            periodSeconds: 10
+      volumes:
+        - name: teams
+          configMap: { name: gateway-teams }
+        - name: keys
+          secret: { secretName: api-keys }
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: gateway
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels: { app.kubernetes.io/name: gateway }
+---
+# Public entry point: NodePort 30080 -> localhost:8080 (kind port mapping).
+apiVersion: v1
+kind: Service
+metadata:
+  name: gateway
+  labels: { app.kubernetes.io/name: gateway }
+spec:
+  type: NodePort
+  selector: { app.kubernetes.io/name: gateway }
+  ports:
+    - { name: http, port: 8080, targetPort: http, nodePort: 30080 }
+---
+# Metrics on a separate, cluster-internal Service (not exposed on the NodePort).
+apiVersion: v1
+kind: Service
+metadata:
+  name: gateway-metrics
+  labels: { app.kubernetes.io/name: gateway, tollbooth.dev/metrics: "true" }
+spec:
+  selector: { app.kubernetes.io/name: gateway }
+  ports:
+    - { name: metrics, port: 9090, targetPort: metrics }

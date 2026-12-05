@@ -14,7 +14,12 @@ mkdir -p .cache/images
 for img in "$@"; do
   docker image inspect "$img" >/dev/null 2>&1 || docker pull --platform "$PLATFORM" "$img"
   tar=".cache/images/$(echo "$img" | tr '/:@' '___').tar"
-  [[ -f "$tar" ]] || docker save --platform "$PLATFORM" -o "$tar" "$img"
+  id=$(docker image inspect --format '{{.Id}}' "$img")
+  # re-export only when the image changed (local :dev builds change every build)
+  if [[ ! -f "$tar" || "$(cat "$tar.id" 2>/dev/null)" != "$id" ]]; then
+    docker save --platform "$PLATFORM" -o "$tar" "$img"
+    echo "$id" > "$tar.id"
+  fi
   echo "[kind-load] $img"
   kind load image-archive "$tar" --name "$CLUSTER"
 done
