@@ -1,0 +1,36 @@
+# Batch pool: stronger model for the SRE agent and offline jobs, 1 slot x 8192 ctx. Scale-to-zero (phase 4).
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../../pool-base
+nameSuffix: -batch
+labels:
+  - pairs:
+      tollbooth.dev/pool: batch
+    includeSelectors: true
+    includeTemplates: true
+patches:
+  - target: { kind: Deployment }
+    patch: |-
+      apiVersion: apps/v1
+      kind: Deployment
+      metadata: { name: llm }
+      spec:
+        template:
+          spec:
+            containers:
+              - name: llama-server
+                env:
+                  - { name: LLAMA_ARG_MODEL, value: /models/qwen2.5-1.5b-instruct-q4_k_m.gguf }
+                  - { name: LLAMA_ARG_ALIAS, value: qwen2.5-1.5b-instruct }
+                  # threads == CPU limit: more threads than cores just thrashes
+                  - { name: LLAMA_ARG_THREADS, value: "3" }
+                  # slots decoded concurrently; extra requests queue (requests_deferred)
+                  - { name: LLAMA_ARG_N_PARALLEL, value: "1" }
+                  # KV cache shared by all slots: per-request context = ctx / parallel
+                  - { name: LLAMA_ARG_CTX_SIZE, value: "8192" }
+                # requests == limits => Guaranteed QoS: stable latency, and OpenCost
+                # charges exactly what the pool reserves.
+                resources:
+                  requests: { cpu: "3", memory: 2Gi }
+                  limits: { cpu: "3", memory: 2Gi }

@@ -1,0 +1,26 @@
+# Namespace-level guardrails. The quota doubles as a blast-radius cap: nothing
+# (a human, KEDA, or the SRE agent's executor) can scale the model pools past it.
+apiVersion: v1
+kind: LimitRange
+metadata:
+  name: defaults
+  namespace: serving
+spec:
+  limits:
+    - type: Container
+      defaultRequest: { cpu: 100m, memory: 128Mi }
+      default: { cpu: 500m, memory: 256Mi }
+      max: { cpu: "4", memory: 3Gi }
+---
+apiVersion: v1
+kind: ResourceQuota
+metadata:
+  name: serving-quota
+  namespace: serving
+spec:
+  hard:
+    requests.cpu: "10"
+    limits.cpu: "10"
+    requests.memory: 7Gi
+    limits.memory: 7Gi
+    pods: "8"

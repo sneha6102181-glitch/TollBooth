@@ -1,0 +1,27 @@
+# Model weights live on the host (.cache/models -> kind node /models).
+# Exposed through a PV/PVC instead of a hostPath in the pod spec so the namespace
+# can enforce the "restricted" Pod Security level. In a cloud cluster this PV
+# would be EFS/Filestore or an OCI model image; the Deployments would not change.
+apiVersion: v1
+kind: PersistentVolume
+metadata:
+  name: tollbooth-models
+spec:
+  capacity: { storage: 10Gi }
+  accessModes: [ReadOnlyMany]
+  persistentVolumeReclaimPolicy: Retain
+  storageClassName: ""
+  claimRef: { namespace: serving, name: models }
+  hostPath: { path: /models, type: Directory }
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: models
+  namespace: serving
+spec:
+  accessModes: [ReadOnlyMany]
+  storageClassName: ""
+  volumeName: tollbooth-models
+  resources:
+    requests: { storage: 10Gi }

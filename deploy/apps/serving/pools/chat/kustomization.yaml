@@ -1,0 +1,36 @@
+# Interactive pool: small model, 2 slots x 2048 ctx. Scaled 1..3 on queue depth (phase 4).
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../../pool-base
+nameSuffix: -chat
+labels:
+  - pairs:
+      tollbooth.dev/pool: chat
+    includeSelectors: true
+    includeTemplates: true
+patches:
+  - target: { kind: Deployment }
+    patch: |-
+      apiVersion: apps/v1
+      kind: Deployment
+      metadata: { name: llm }
+      spec:
+        template:
+          spec:
+            containers:
+              - name: llama-server
+                env:
+                  - { name: LLAMA_ARG_MODEL, value: /models/qwen2.5-0.5b-instruct-q4_k_m.gguf }
+                  - { name: LLAMA_ARG_ALIAS, value: qwen2.5-0.5b-instruct }
+                  # threads == CPU limit: more threads than cores just thrashes
+                  - { name: LLAMA_ARG_THREADS, value: "2" }
+                  # slots decoded concurrently; extra requests queue (requests_deferred)
+                  - { name: LLAMA_ARG_N_PARALLEL, value: "2" }
+                  # KV cache shared by all slots: per-request context = ctx / parallel
+                  - { name: LLAMA_ARG_CTX_SIZE, value: "4096" }
+                # requests == limits => Guaranteed QoS: stable latency, and OpenCost
+                # charges exactly what the pool reserves.
+                resources:
+                  requests: { cpu: "2", memory: 1Gi }
+                  limits: { cpu: "2", memory: 1Gi }

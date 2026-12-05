@@ -1,0 +1,24 @@
+# local caches & tools
+.cache/
+bin/
+*.part
+# terraform
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfplan
+# secrets never leave the laptop
+.secrets/
+*.key
+# python / go
+__pycache__/
+.venv/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+coverage.out
+# editors
+.vscode/
+.idea/
+# kubeconfig written by the kind Terraform provider (contains client keys)
+infra/kind/*-config

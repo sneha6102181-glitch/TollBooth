@@ -1,0 +1,74 @@
+# Shared shape of a llama.cpp "pool". Overlays in ../pools/* add the model,
+# threads, slots and resources. replicas is intentionally unset: KEDA owns the
+# replica count (phase 4) and a fixed value here would fight it under GitOps.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: llm
+  labels:
+    app.kubernetes.io/name: llama-server
+    app.kubernetes.io/part-of: tollbooth
+spec:
+  revisionHistoryLimit: 5
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: llama-server
+  strategy:
+    type: RollingUpdate
+    rollingUpdate: { maxSurge: 1, maxUnavailable: 0 }
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: llama-server
+        app.kubernetes.io/part-of: tollbooth
+    spec:
+      automountServiceAccountToken: false   # model server never talks to the API
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: 30
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile: { type: RuntimeDefault }
+      containers:
+        - name: llama-server
+          # Pinned build (digest sha256:6b0fd6310fcc703a1a28159848a4c34f4342b739c0bbe3d6ad681ed9b561faca).
+          # Side-loaded into kind by `make images` so cluster rebuilds don't re-pull 1.2 GB.
+          image: ghcr.io/ggml-org/llama.cpp:server-b13004
+          imagePullPolicy: IfNotPresent
+          # Configured via LLAMA_ARG_* env (llama.cpp's documented env equivalents of its
+          # flags): kustomize overlays can patch env by name instead of list positions.
+          env:
+            - { name: LLAMA_ARG_HOST, value: "0.0.0.0" }
+            - { name: LLAMA_ARG_PORT, value: "8080" }
+            # Prometheus /metrics: tokens, requests_processing, requests_deferred (= queue)
+            - { name: LLAMA_ARG_ENDPOINT_METRICS, value: "1" }
+            - { name: LLAMA_ARG_CONT_BATCHING, value: "1" }
+            - { name: LLAMA_ARG_UI, value: "0" }
+          ports:
+            - { name: http, containerPort: 8080 }
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: [ALL] }
+          startupProbe:      # model load: ~2 s (0.5B) to ~10 s (1.5B) from page cache
+            httpGet: { path: /health, port: http }
+            periodSeconds: 2
+            failureThreshold: 90
+          readinessProbe:
+            httpGet: { path: /health, port: http }
+            periodSeconds: 5
+            timeoutSeconds: 3
+          livenessProbe:
+            httpGet: { path: /health, port: http }
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 6
+          volumeMounts:
+            - { name: models, mountPath: /models, readOnly: true }
+            - { name: tmp, mountPath: /tmp }
+      volumes:
+        - name: models
+          persistentVolumeClaim: { claimName: models, readOnly: true }
+        - name: tmp
+          emptyDir: { sizeLimit: 64Mi }
