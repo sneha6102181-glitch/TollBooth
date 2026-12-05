@@ -1,0 +1,54 @@
+// Package meter defines the gateway's Prometheus metrics. Every series that
+// feeds cost attribution carries a `team` label; team cardinality is bounded
+// (teams come from Postgres, unauthenticated traffic is labelled "unknown").
+package meter
+
+import (
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/promauto"
+)
+
+type Metrics struct {
+	Requests         *prometheus.CounterVec
+	Tokens           *prometheus.CounterVec
+	CacheSavedTokens *prometheus.CounterVec
+	Rejections       *prometheus.CounterVec
+	Duration         *prometheus.HistogramVec
+	TTFT             *prometheus.HistogramVec
+	Inflight         *prometheus.GaugeVec
+	BudgetUsed       *prometheus.GaugeVec
+	BudgetLimit      *prometheus.GaugeVec
+	LedgerDropped    prometheus.Counter
+	LimiterErrors    prometheus.Counter
+}
+
+// LLM latencies span 50 ms (cache hit) to minutes (long generation / cold start).
+var latencyBuckets = []float64{.05, .1, .25, .5, 1, 2, 4, 8, 16, 32, 64, 128}
+
+func New(reg prometheus.Registerer) *Metrics {
+	f := promauto.With(reg)
+	return &Metrics{
+		Requests: f.NewCounterVec(prometheus.CounterOpts{Name: "tollbooth_requests_total",
+			Help: "Chat completion requests by outcome."}, []string{"team", "model", "code", "cache"}),
+		Tokens: f.NewCounterVec(prometheus.CounterOpts{Name: "tollbooth_tokens_total",
+			Help: "Billable tokens processed by the model (cache hits excluded)."}, []string{"team", "model", "kind"}),
+		CacheSavedTokens: f.NewCounterVec(prometheus.CounterOpts{Name: "tollbooth_cache_saved_tokens_total",
+			Help: "Tokens served from cache instead of the model."}, []string{"team", "model"}),
+		Rejections: f.NewCounterVec(prometheus.CounterOpts{Name: "tollbooth_rejections_total",
+			Help: "Requests refused by the gateway, by reason."}, []string{"team", "reason"}),
+		Duration: f.NewHistogramVec(prometheus.HistogramOpts{Name: "tollbooth_request_duration_seconds",
+			Help: "End-to-end request latency at the gateway.", Buckets: latencyBuckets}, []string{"team", "model", "cache"}),
+		TTFT: f.NewHistogramVec(prometheus.HistogramOpts{Name: "tollbooth_time_to_first_token_seconds",
+			Help: "Time to first streamed content token.", Buckets: latencyBuckets}, []string{"model"}),
+		Inflight: f.NewGaugeVec(prometheus.GaugeOpts{Name: "tollbooth_upstream_inflight_requests",
+			Help: "Requests currently waiting on or being served by a model pool (autoscaling signal)."}, []string{"pool", "model"}),
+		BudgetUsed: f.NewGaugeVec(prometheus.GaugeOpts{Name: "tollbooth_budget_used_tokens",
+			Help: "Tokens committed against the team's monthly budget (as last seen by this replica)."}, []string{"team"}),
+		BudgetLimit: f.NewGaugeVec(prometheus.GaugeOpts{Name: "tollbooth_budget_limit_tokens",
+			Help: "Monthly token budget limits."}, []string{"team", "kind"}),
+		LedgerDropped: f.NewCounter(prometheus.CounterOpts{Name: "tollbooth_ledger_dropped_total",
+			Help: "Usage records dropped because the ledger buffer was full or Postgres failed."}),
+		LimiterErrors: f.NewCounter(prometheus.CounterOpts{Name: "tollbooth_limiter_errors_total",
+			Help: "Valkey errors in rate limiting / budgeting."}),
+	}
+}
