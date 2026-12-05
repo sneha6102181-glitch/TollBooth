@@ -14,14 +14,14 @@ export CTX
 
 ##@ Lifecycle
 .PHONY: up down
-up: check-tools models cluster images serving ## Build everything from zero
+up: check-tools models cluster images serving secrets data ## Build everything from zero
 	@echo "Tollbooth is up. Try: make smoke"
 
 down: ## Destroy the local cluster (models stay cached in .cache/)
 	$(TF) destroy -auto-approve -input=false
 
 ##@ Building blocks
-.PHONY: check-tools models cluster images serving
+.PHONY: check-tools models cluster images serving secrets data
 check-tools: ## Verify prerequisites and Docker memory
 	@./scripts/check-tools.sh
 
@@ -39,6 +39,14 @@ serving: ## Deploy the llama.cpp model pools
 	$(KUBECTL) apply -k deploy/apps/serving
 	$(KUBECTL) -n serving rollout status deploy/llm-chat --timeout=180s
 	$(KUBECTL) -n serving rollout status deploy/llm-batch --timeout=180s
+
+secrets: ## Generate local dev secrets (.secrets/) and apply them
+	@CTX=$(CTX) ./scripts/secrets.sh
+
+data: ## Deploy Postgres + Valkey
+	$(KUBECTL) apply -k deploy/apps/data
+	$(KUBECTL) -n data rollout status statefulset/postgres --timeout=180s
+	$(KUBECTL) -n data rollout status deploy/valkey --timeout=120s
 
 ##@ Verify
 .PHONY: smoke status

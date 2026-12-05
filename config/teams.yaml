@@ -1,0 +1,40 @@
+# Teams sharing the platform. Budgets are monthly token budgets (prompt + completion,
+# cache hits are free). soft_limit_pct triggers a warning header + alert; the hard
+# limit returns HTTP 429. rpm/burst = per-team request rate limit (GCRA).
+# allowed_models: empty = all models.
+teams:
+  - id: search
+    name: Search Relevance
+    monthly_token_budget: 2000000
+    soft_limit_pct: 80
+    rpm: 600
+    burst: 60
+    allowed_models: [qwen2.5-0.5b-instruct]
+  - id: support-bot
+    name: Customer Support Bot
+    monthly_token_budget: 800000
+    soft_limit_pct: 80
+    rpm: 300
+    burst: 30
+    allowed_models: [qwen2.5-0.5b-instruct]
+  - id: analytics
+    name: Analytics (batch summaries)
+    monthly_token_budget: 400000
+    soft_limit_pct: 75
+    rpm: 60
+    burst: 10
+    allowed_models: []
+  - id: marketing
+    name: Marketing Copy (small budget, used by `make demo-budget`)
+    monthly_token_budget: 20000
+    soft_limit_pct: 70
+    rpm: 120
+    burst: 20
+    allowed_models: [qwen2.5-0.5b-instruct]
+  - id: sre-agent
+    name: AI SRE Agent (its own LLM spend is metered too)
+    monthly_token_budget: 1000000
+    soft_limit_pct: 80
+    rpm: 60
+    burst: 10
+    allowed_models: [qwen2.5-1.5b-instruct, qwen2.5-0.5b-instruct]

@@ -1,0 +1,71 @@
+# Valkey (BSD-licensed, wire-compatible Redis fork) holds the HOT state:
+# rate-limit cells, monthly budget counters, response cache.
+# Deliberately ephemeral: if it restarts, the gateway rebuilds each team's
+# monthly counter from the Postgres ledger on first use. See ADR-0004.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: valkey
+  labels: { app.kubernetes.io/name: valkey, app.kubernetes.io/part-of: tollbooth }
+spec:
+  replicas: 1
+  strategy: { type: Recreate }
+  selector:
+    matchLabels: { app.kubernetes.io/name: valkey }
+  template:
+    metadata:
+      labels: { app.kubernetes.io/name: valkey, app.kubernetes.io/part-of: tollbooth }
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 999
+        runAsGroup: 999
+        seccompProfile: { type: RuntimeDefault }
+      containers:
+        - name: valkey
+          image: valkey/valkey:8-alpine
+          env:
+            - name: VALKEY_PASSWORD
+              valueFrom: { secretKeyRef: { name: valkey-credentials, key: password } }
+            - name: REDISCLI_AUTH          # lets the probe's valkey-cli authenticate
+              valueFrom: { secretKeyRef: { name: valkey-credentials, key: password } }
+          args:
+            - --requirepass
+            - $(VALKEY_PASSWORD)           # expanded by the kubelet from env
+            - --save
+            - ""
+            - --appendonly
+            - "no"
+            - --maxmemory
+            - 96mb
+            # cache keys carry TTLs; budget/ratelimit keys too. Under memory pressure
+            # evict cache first (volatile-lru prefers keys with a TTL, least recently used).
+            - --maxmemory-policy
+            - volatile-lru
+          ports: [{ name: redis, containerPort: 6379 }]
+          resources:
+            requests: { cpu: 50m, memory: 64Mi }
+            limits: { cpu: 500m, memory: 128Mi }
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: [ALL] }
+          readinessProbe:
+            exec: { command: ["valkey-cli", "ping"] }
+            periodSeconds: 5
+          volumeMounts:
+            - { name: data, mountPath: /data }
+      volumes:
+        - name: data
+          emptyDir: { sizeLimit: 64Mi }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: valkey
+  labels: { app.kubernetes.io/name: valkey }
+spec:
+  selector: { app.kubernetes.io/name: valkey }
+  ports: [{ name: redis, port: 6379, targetPort: redis }]
