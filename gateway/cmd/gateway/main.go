@@ -101,9 +101,13 @@ func run() error {
 	reg := prometheus.NewRegistry()
 	reg.MustRegister(collectors.NewGoCollector(), collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}))
 	m := meter.New(reg)
+	for _, u := range cfg.Upstreams {
+		m.ModelInfo.WithLabelValues(u.Model, u.Pool).Set(1)
+	}
 
 	registry := teams.NewRegistry(st, func(ts []store.Team) {
 		for _, t := range ts {
+			m.InitTeam(t.ID)
 			m.BudgetLimit.WithLabelValues(t.ID, "hard").Set(float64(t.MonthlyTokenBudget))
 			m.BudgetLimit.WithLabelValues(t.ID, "soft").Set(float64(t.SoftLimit()))
 		}

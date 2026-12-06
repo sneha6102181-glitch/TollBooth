@@ -18,6 +18,7 @@ type Metrics struct {
 	Inflight         *prometheus.GaugeVec
 	BudgetUsed       *prometheus.GaugeVec
 	BudgetLimit      *prometheus.GaugeVec
+	ModelInfo        *prometheus.GaugeVec
 	LedgerDropped    prometheus.Counter
 	LimiterErrors    prometheus.Counter
 }
@@ -46,9 +47,25 @@ func New(reg prometheus.Registerer) *Metrics {
 			Help: "Tokens committed against the team's monthly budget (as last seen by this replica)."}, []string{"team"}),
 		BudgetLimit: f.NewGaugeVec(prometheus.GaugeOpts{Name: "tollbooth_budget_limit_tokens",
 			Help: "Monthly token budget limits."}, []string{"team", "kind"}),
+		ModelInfo: f.NewGaugeVec(prometheus.GaugeOpts{Name: "tollbooth_model_info",
+			Help: "Static model -> pool mapping (value 1), for joining token metrics to pool costs."}, []string{"model", "pool"}),
 		LedgerDropped: f.NewCounter(prometheus.CounterOpts{Name: "tollbooth_ledger_dropped_total",
 			Help: "Usage records dropped because the ledger buffer was full or Postgres failed."}),
 		LimiterErrors: f.NewCounter(prometheus.CounterOpts{Name: "tollbooth_limiter_errors_total",
 			Help: "Valkey errors in rate limiting / budgeting."}),
+	}
+}
+
+// Rejection reasons a known team can hit. Kept in one place so counters can be
+// pre-initialised (see InitTeam).
+var TeamRejectionReasons = []string{"budget_exceeded", "rate_limit_exceeded", "model_not_allowed",
+	"invalid_request", "body_too_large", "model_not_found"}
+
+// InitTeam creates the team's counter series at 0. Without this, a counter's first
+// sample is already 1, so increase()/rate() see no change and alerts such as
+// TollboothBudgetExhausted never fire on the first refusals (found in make demo-budget).
+func (m *Metrics) InitTeam(team string) {
+	for _, r := range TeamRejectionReasons {
+		m.Rejections.WithLabelValues(team, r).Add(0)
 	}
 }
