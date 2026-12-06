@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"crypto/sha256"
+	"errors"
 	"os"
 	"sync"
 	"testing"
@@ -80,7 +81,7 @@ func TestTeamsKeysAndUsage(t *testing.T) {
 		t.Fatalf("KeyTeam = %q, %v", got, err)
 	}
 	bad := sha256.Sum256([]byte("nope"))
-	if _, err := s.KeyTeam(ctx, bad[:]); err != ErrNotFound {
+	if _, err := s.KeyTeam(ctx, bad[:]); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("unknown key: want ErrNotFound, got %v", err)
 	}
 

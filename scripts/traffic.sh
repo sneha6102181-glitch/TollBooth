@@ -3,7 +3,7 @@
 # dashboards have something to show. Usage: scripts/traffic.sh [seconds]
 # (Load testing proper is k6, phase 4.)
 set -uo pipefail
-cd "$(dirname "$0")/.."
+cd "$(dirname "$0")/.." || exit 1   # no set -e here: one failed request must not stop the traffic
 GW=${GW:-http://localhost:8080}
 DUR=${1:-180}
 key() { grep "^$1=" .secrets/api-keys.env | cut -d= -f2; }

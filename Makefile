@@ -102,7 +102,6 @@ observability: helm-repos dashboards ## Prometheus, Grafana, Alertmanager, Loki,
 dashboards: ## Regenerate Grafana dashboard JSON from tools/dashboards.py
 	@python tools/dashboards.py deploy/platform/observability/dashboards
 
-##@ Test
 .PHONY: keda
 keda: helm-repos ## KEDA (autoscaling for the model pools); before `serving`, which has ScaledObjects
 	$(KUBECTL) create namespace keda --dry-run=client -o yaml | $(KUBECTL) apply -f - >/dev/null
@@ -111,7 +110,22 @@ keda: helm-repos ## KEDA (autoscaling for the model pools); before `serving`, wh
 	$(HELM) upgrade --install keda kedacore/keda --version $(KEDA_VERSION) \
 	  -n keda -f deploy/platform/keda/values.yaml --wait --timeout 5m
 
-.PHONY: test test-race
+##@ Test
+.PHONY: tools lint test test-race
+tools: ## Pinned CLIs (opa, kubeconform, golangci-lint, cosign, ...) into ./bin, sha256-checked
+	@./scripts/tools.sh
+
+SHELLCHECK := $(shell command -v shellcheck 2>/dev/null || echo 'MSYS_NO_PATHCONV=1 docker run --rm -v "$(CURDIR):/mnt" -w /mnt koalaman/shellcheck:v0.12.0')
+lint: tools ## Everything CI lints: Go, manifests, shell, Terraform, generated dashboards
+	cd gateway && test -z "$$(gofmt -l .)" || { gofmt -l .; echo 'gofmt: files above need formatting'; exit 1; }
+	cd gateway && go vet ./... && ../bin/golangci-lint run ./...
+	./scripts/lint-manifests.sh
+	$(SHELLCHECK) -S warning scripts/*.sh
+	terraform fmt -check -recursive infra
+	@# dashboards are generated: the committed JSON must match tools/dashboards.py
+	python tools/dashboards.py deploy/platform/observability/dashboards >/dev/null
+	git diff --exit-code -- deploy/platform/observability/dashboards || { echo 'dashboards: run make dashboards and commit'; exit 1; }
+
 test: ## Gateway unit tests
 	cd gateway && go vet ./... && go test -count=1 ./...
 

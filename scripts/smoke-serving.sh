@@ -11,6 +11,7 @@ check_pool() {
   fi
   kubectl --context "$CTX" -n serving port-forward "svc/llm-$pool" "$port:8080" >/dev/null 2>&1 &
   local pf=$!
+  # shellcheck disable=SC2064  # expand $pf now: it is local to this call
   trap "kill $pf 2>/dev/null || true" RETURN
   for _ in $(seq 1 30); do curl -sf "localhost:$port/health" >/dev/null && break; sleep 1; done
 

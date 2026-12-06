@@ -1,0 +1,24 @@
+version: "2"
+# Default linters (errcheck, govet, ineffassign, staticcheck, unused) plus a few that catch
+# real bugs in an HTTP proxy. Exclusions are listed with their reason, not sprinkled as nolint.
+linters:
+  enable:
+    - bodyclose      # unclosed upstream response bodies leak connections
+    - noctx          # outbound HTTP without a context ignores client cancellation
+    - errorlint      # wrapped errors compared with == instead of errors.Is
+    - misspell
+  settings:
+    errcheck:
+      exclude-functions:
+        # Closing a body we only read from: the data is already consumed, nothing to lose.
+        - (io.ReadCloser).Close
+        # Read-only file (seed keys) and the Redis client at shutdown.
+        - (*os.File).Close
+        - (*github.com/redis/go-redis/v9.Client).Close
+  exclusions:
+    rules:
+      # Test fakes write canned responses and close fixtures (errcheck, bodyclose; a
+      # failure there shows up as a failed assertion), and test requests need no
+      # cancellation context (noctx).
+      - path: _test\.go
+        linters: [errcheck, noctx, bodyclose]
