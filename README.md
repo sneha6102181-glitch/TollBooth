@@ -11,17 +11,21 @@
 - **Phase 2** (done): Go gateway with metering, budgets and cache.
 - **Phase 3** (done): observability and cost: Prometheus, Grafana, Loki, Tempo and OpenCost; cost per team and per 1K tokens; budget alerts.
 - **Phase 4** (done): autoscaling: KEDA on in-flight requests, batch pool scales to zero, gateway-side load balancing, k6 load tests.
+- **Phase 5** (in progress): CI/CD and GitOps: Argo CD deploys from git, Sealed Secrets, signed gateway image pinned by digest, NetworkPolicies, cost gate on infra PRs. Left: the first real Infracost run and the weekly cost report.
 
 ## Quickstart
 ```bash
 make check-tools   # prerequisites + Docker memory
-make up            # kind cluster (Terraform), observability, KEDA, model pools, Postgres/Valkey, gateway
+make up            # kind cluster (Terraform) + Argo CD, which deploys everything else from git (~400 s)
 make smoke         # end-to-end checks: models, auth, budgets, cache, streaming, ledger
 make traffic       # 3 minutes of mixed multi-team traffic for the dashboards
 make demo-budget   # a team blows its budget: warnings -> 429s -> alerts -> dashboard
 make demo-scale    # batch pool wakes from zero; chat pool scales 1 -> 3 under k6 load
 make load-test RATE=2 HOLD=3m [FIXED=1]   # k6 against the chat pool, autoscaled or pinned
 make report        # cost report (markdown) for the last WINDOW=7d
+make lint          # everything CI lints (Go, manifests, shell, Terraform, cost policy tests)
+make netpol-check  # probe 17 flows from inside the pods: allowed open, the rest blocked
+make argocd-ui     # Argo CD on http://localhost:8081
 make down
 ```
 
@@ -93,6 +97,39 @@ Measured with k6 at 2 req/s, where one chat replica completes ~1.2 req/s
 Batch cold start from zero: ~8 s end to end (model load 1.2-1.7 s). The idle floor of the
 model pools dropped from $0.171/h to $0.0675/h (-60%).
 
+## How it ships
+Git is the source of truth. `make up` installs Argo CD and one root Application; Argo CD
+deploys the other twelve from `main` (platform charts at pinned versions, the app
+kustomizations), in sync waves, and undoes hand edits (a deleted NetworkPolicy came back
+in 1 s). To deploy, merge.
+
+```
+PR ── ci: make lint, Go tests (-race, real Postgres)
+   ── images: build, Trivy scan, SBOM          (gateway changes)
+   ── infracost: price the EKS estimate, OPA   (infra changes)
+merge to main
+   ── images: push, cosign sign + SBOM attestation (keyless), verify
+   ── github-actions[bot] commits the new digest to deploy/apps/gateway
+Argo CD (polls every ~60 s) ── rolls it out
+```
+
+- **Secrets** are SealedSecrets in git; only the cluster's controller can decrypt them. Its
+  key is backed up to `.secrets/` and restored on rebuild, so a new cluster decrypts the
+  same files.
+- **The gateway image** is referenced by digest, never a tag, and signed by the workflow
+  that built it. Rollback is a `git revert` of the bot's deploy commit.
+- **NetworkPolicies** default-deny the `serving`, `gateway` and `data` namespaces: model
+  servers have no egress at all; Postgres and Valkey accept only the gateway.
+- **Cost gate:** `infra/aws-eks-estimate` is Tollbooth described on AWS EKS (never applied).
+  A PR that changes it gets an Infracost comment, and fails if it breaks the limits in
+  `config/cost-policy.yaml`, read from the base branch so a PR can't loosen its own gate.
+- **CLIs** in CI and on the laptop are the same nine binaries, sha256-pinned
+  (`make tools`, `config/tools.lock`); third-party actions are pinned to commit SHAs.
+
+Details: [ADR-0007](docs/adr/0007-gitops-and-supply-chain.md),
+[ADR-0008](docs/adr/0008-cost-gate.md). Runbooks: [deploys](docs/runbooks/gitops.md),
+[cost gate](docs/runbooks/cost-gate.md), [NetworkPolicies](docs/runbooks/network-policy.md).
+
 ## Design decisions
 - [ADR-0001](docs/adr/0001-llama-cpp-over-ollama.md): llama.cpp server instead of Ollama.
 - [ADR-0002](docs/adr/0002-two-model-pools.md): two model pools, weights mounted through a PV.
@@ -100,5 +137,7 @@ model pools dropped from $0.171/h to $0.0675/h (-60%).
 - [ADR-0004](docs/adr/0004-budget-enforcement.md): reserve-then-settle budgets in Valkey, Postgres ledger, fail closed.
 - [ADR-0005](docs/adr/0005-response-cache.md): exact cache, team-scoped, `temperature: 0` only.
 - [ADR-0006](docs/adr/0006-cost-model.md): cost model: OpenCost allocation, busy vs idle split, showback by token share.
+- [ADR-0007](docs/adr/0007-gitops-and-supply-chain.md): Argo CD from git, Sealed Secrets, keyless-signed images pinned by digest, default-deny NetworkPolicies.
+- [ADR-0008](docs/adr/0008-cost-gate.md): Infracost diff + OPA policy on infra PRs; limits read from the base branch.
 
 See [docs/requirements.md](docs/requirements.md) for RAM/CPU requirements.
