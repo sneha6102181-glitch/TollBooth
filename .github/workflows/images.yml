@@ -1,0 +1,105 @@
+# Gateway image: build, scan, SBOM on every PR; on main also push to GHCR, sign and attest.
+#
+# Signing is keyless (Sigstore): the job's GitHub OIDC token gets a short-lived certificate
+# that names this workflow and commit, so there is no signing key to store or leak. Anyone
+# can check an image with:
+#   cosign verify ghcr.io/sneha6102181-glitch/tollbooth-gateway@sha256:... \
+#     --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+#     --certificate-identity-regexp '^https://github.com/sneha6102181-glitch/TollBooth/\.github/workflows/images\.yml@refs/heads/main$'
+#
+# trivy, syft and cosign are the sha256-pinned binaries from `make tools` (config/tools.lock),
+# not third-party actions: the same versions as on a laptop, and fewer actions in the job.
+name: images
+on:
+  push:
+    branches: [main]
+    paths: [gateway/**, .github/workflows/images.yml, config/tools.lock]
+  pull_request:
+    paths: [gateway/**, .github/workflows/images.yml, config/tools.lock]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: images-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  gateway:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write   # push to GHCR (main only)
+      id-token: write   # OIDC token for keyless signing (main only)
+    env:
+      IMAGE: ghcr.io/${{ github.repository_owner }}/tollbooth-gateway
+      PUBLISH: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - name: Cache pinned tools
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: bin
+          key: tools-${{ runner.os }}-${{ hashFiles('config/tools.lock', 'scripts/tools.sh') }}
+      - run: make tools
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Build
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: gateway
+          load: true   # into the local daemon: scanned before anything is pushed
+          tags: ${{ env.IMAGE }}:sha-${{ github.sha }}
+          build-args: VERSION=${{ github.sha }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      # Fails the job on HIGH/CRITICAL vulnerabilities that have a fix: those are actionable
+      # (bump the base image or the module). Unfixed ones are listed in the full report.
+      - name: Scan (Trivy)
+        run: |
+          bin/trivy image --no-progress --exit-code 1 --severity HIGH,CRITICAL --ignore-unfixed "$IMAGE:sha-$GITHUB_SHA"
+          bin/trivy image --no-progress --format table "$IMAGE:sha-$GITHUB_SHA" > trivy-report.txt
+      - name: SBOM (Syft, SPDX)
+        run: bin/syft "$IMAGE:sha-$GITHUB_SHA" -q -o spdx-json=sbom.spdx.json
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: gateway-sbom-and-scan
+          path: |
+            sbom.spdx.json
+            trivy-report.txt
+
+      - name: Push to GHCR
+        if: env.PUBLISH == 'true'
+        id: push
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker tag "$IMAGE:sha-$GITHUB_SHA" "$IMAGE:main"
+          docker push "$IMAGE:sha-$GITHUB_SHA"
+          docker push "$IMAGE:main"
+          digest=$(docker inspect --format '{{index .RepoDigests 0}}' "$IMAGE:sha-$GITHUB_SHA" | cut -d@ -f2)
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+          echo "pushed \`$IMAGE@$digest\`" >> "$GITHUB_STEP_SUMMARY"
+      # Sign and attest the digest, never a tag: a tag can be moved to another image later.
+      - name: Sign, attest SBOM, verify
+        if: env.PUBLISH == 'true'
+        env:
+          DIGEST: ${{ steps.push.outputs.digest }}
+          IDENTITY: https://github.com/${{ github.workflow_ref }}
+        run: |
+          ref="$IMAGE@$DIGEST"
+          bin/cosign sign --yes "$ref"
+          bin/cosign attest --yes --type spdxjson --predicate sbom.spdx.json "$ref"
+          # IDENTITY is <repo>/.github/workflows/images.yml@refs/heads/main
+          bin/cosign verify "$ref" --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+            --certificate-identity "$IDENTITY" > /dev/null
+          bin/cosign verify-attestation "$ref" --type spdxjson \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+            --certificate-identity "$IDENTITY" > /dev/null
+          echo "signed and SBOM-attested; verified against $IDENTITY" >> "$GITHUB_STEP_SUMMARY"
