@@ -22,3 +22,6 @@ coverage.out
 .idea/
 # kubeconfig written by the kind Terraform provider (contains client keys)
 infra/kind/*-config
+
+# Infracost run cache
+.infracost/
