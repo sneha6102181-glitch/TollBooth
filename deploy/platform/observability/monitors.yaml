@@ -1,0 +1,28 @@
+# llama.cpp model pools: scrape /metrics on every pod, tag series with the pool.
+apiVersion: monitoring.coreos.com/v1
+kind: PodMonitor
+metadata:
+  name: llama-server
+  namespace: serving
+spec:
+  selector:
+    matchLabels: { app.kubernetes.io/name: llama-server }
+  podMetricsEndpoints:
+    - port: http
+      path: /metrics
+      interval: 15s
+      relabelings:
+        - sourceLabels: [__meta_kubernetes_pod_label_tollbooth_dev_pool]
+          targetLabel: pool
+---
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: gateway
+  namespace: gateway
+spec:
+  selector:
+    matchLabels: { tollbooth.dev/metrics: "true" }
+  endpoints:
+    - port: metrics
+      interval: 15s

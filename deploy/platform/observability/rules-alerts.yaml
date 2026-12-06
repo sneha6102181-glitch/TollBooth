@@ -1,0 +1,77 @@
+# Alerts. Labels `team`, `namespace`, `deployment` let the SRE agent (phase 6)
+# scope its investigation; `runbook_url` points at docs/runbooks.
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: tollbooth-alerts
+  namespace: monitoring
+spec:
+  groups:
+    - name: tollbooth.budgets
+      rules:
+        - alert: TollboothBudgetSoftLimit
+          expr: |
+            max by (team) (tollbooth_budget_used_tokens)
+              >= on (team) max by (team) (tollbooth_budget_limit_tokens{kind="soft"})
+          labels: { severity: warning, component: gateway }
+          annotations:
+            summary: "Team {{ $labels.team }} passed its soft token budget"
+            description: "{{ $labels.team }} has committed {{ $value | humanize }} tokens this month, above its soft limit. Requests still succeed and carry X-Tollbooth-Budget-Warning."
+            runbook_url: docs/runbooks/budget-breach.md
+        - alert: TollboothBudgetExhausted
+          expr: sum by (team) (increase(tollbooth_rejections_total{reason="budget_exceeded"}[5m])) > 0
+          labels: { severity: critical, component: gateway }
+          annotations:
+            summary: "Team {{ $labels.team }} is being refused (monthly budget exhausted)"
+            description: "{{ $value | humanize }} requests from {{ $labels.team }} got HTTP 429 budget_exceeded in the last 5 minutes."
+            runbook_url: docs/runbooks/budget-breach.md
+
+    - name: tollbooth.gateway
+      rules:
+        - alert: TollboothUpstreamErrors
+          expr: |
+            sum by (model) (rate(tollbooth_requests_total{code=~"5.."}[5m]))
+              / sum by (model) (rate(tollbooth_requests_total[5m])) > 0.05
+          for: 2m
+          labels: { severity: critical, component: gateway }
+          annotations:
+            summary: "More than 5% of {{ $labels.model }} requests fail with 5xx"
+            runbook_url: docs/runbooks/model-pool-errors.md
+        - alert: TollboothHighLatency
+          expr: tollbooth:request_latency_seconds:p95 > 20
+          for: 5m
+          labels: { severity: warning, component: gateway }
+          annotations:
+            summary: "p95 latency for {{ $labels.model }} is {{ $value | humanizeDuration }}"
+            runbook_url: docs/runbooks/latency.md
+        - alert: TollboothLedgerDropping
+          expr: increase(tollbooth_ledger_dropped_total[10m]) > 0
+          labels: { severity: critical, component: gateway }
+          annotations:
+            summary: "Usage records are being dropped: billing ledger is incomplete"
+            runbook_url: docs/runbooks/ledger.md
+        - alert: TollboothLimiterErrors
+          expr: increase(tollbooth_limiter_errors_total[5m]) > 0
+          labels: { severity: critical, component: gateway }
+          annotations:
+            summary: "Gateway cannot reach Valkey for rate limits / budgets (fail-closed: requests get 503)"
+            runbook_url: docs/runbooks/ledger.md
+
+    - name: tollbooth.serving
+      rules:
+        - alert: TollboothModelPoolDown
+          expr: |
+            kube_deployment_spec_replicas{job="kube-state-metrics", namespace="serving"} > 0
+              and kube_deployment_status_replicas_available{job="kube-state-metrics", namespace="serving"} == 0
+          for: 2m
+          labels: { severity: critical, component: serving }
+          annotations:
+            summary: "Model pool {{ $labels.deployment }} has no available replicas"
+            runbook_url: docs/runbooks/model-pool-errors.md
+        - alert: TollboothModelQueueBacklog
+          expr: tollbooth:pool_queue_depth > 4
+          for: 3m
+          labels: { severity: warning, component: serving }
+          annotations:
+            summary: "{{ $value }} requests queued in pool {{ $labels.pool }}: autoscaling not keeping up"
+            runbook_url: docs/runbooks/latency.md

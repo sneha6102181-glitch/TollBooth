@@ -1,0 +1,160 @@
+# Cost & unit-economics recording rules.
+#
+# Inputs:
+#   OpenCost  container_cpu_allocation, container_memory_allocation_bytes   (max(request, usage))
+#             node_cpu_hourly_cost, node_ram_hourly_cost, node_total_hourly_cost  (from config/pricing.yaml)
+#   kube-state-metrics  kube_pod_labels (label_tollbooth_dev_pool), resource requests
+#             Always select job="kube-state-metrics": OpenCost re-exports some kube_* series
+#             for compatibility, and counting both doubled CPU requests (found 2026-12-06).
+#   cAdvisor  container_cpu_usage_seconds_total, container_memory_working_set_bytes
+#   gateway   tollbooth_tokens_total, tollbooth_cache_saved_tokens_total, tollbooth_model_info
+#
+# Model (see docs/adr/0006-cost-model.md):
+#   pool cost      = what the pool's pods are allocated, priced by OpenCost
+#   utilization    = CPU used / CPU requested (LLM inference on CPU is CPU-bound when
+#                    generating and ~0 when idle, so this is a good proxy for "busy")
+#   busy / idle    = pool cost x utilization / x (1 - utilization)
+#   cost per 1K    = effective: pool cost / tokens   (includes idle: what the platform pays)
+#                    compute:   busy cost / tokens   (marginal cost of serving a token)
+#   team cost      = busy cost split by each team's share of tokens; idle is reported as
+#                    the platform's own line item, not smeared across teams
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: tollbooth-cost
+  namespace: monitoring
+spec:
+  groups:
+    - name: tollbooth.cost.allocation
+      interval: 30s
+      rules:
+        # USD/hour allocated to each container (CPU + RAM)
+        - record: tollbooth:container_cost_per_hour:usd
+          expr: |
+            sum by (namespace, pod, container) (
+              container_cpu_allocation * on (node) group_left () max by (node) (node_cpu_hourly_cost)
+            )
+            +
+            sum by (namespace, pod, container) (
+              container_memory_allocation_bytes / 1024^3 * on (node) group_left () max by (node) (node_ram_hourly_cost)
+            )
+        - record: tollbooth:namespace_cost_per_hour:usd
+          expr: sum by (namespace) (tollbooth:container_cost_per_hour:usd)
+        # what the node(s) cost whether or not anything is scheduled on them
+        - record: tollbooth:cluster_cost_per_hour:usd
+          expr: sum(node_total_hourly_cost)
+        # paid-for capacity that no pod has even requested
+        - record: tollbooth:cluster_unallocated_cost_per_hour:usd
+          expr: |
+            clamp_min(
+              tollbooth:cluster_cost_per_hour:usd - scalar(sum(tollbooth:namespace_cost_per_hour:usd)),
+              0)
+
+        # pod -> pool mapping (one series per serving pod, value 1)
+        - record: tollbooth:pod_pool:info
+          expr: |
+            label_replace(
+              max by (namespace, pod, label_tollbooth_dev_pool) (
+                kube_pod_labels{job="kube-state-metrics", namespace="serving", label_tollbooth_dev_pool!=""}),
+              "pool", "$1", "label_tollbooth_dev_pool", "(.+)")
+        - record: tollbooth:pool_cost_per_hour:usd
+          expr: |
+            sum by (pool) (
+              tollbooth:container_cost_per_hour:usd{namespace="serving", container="llama-server"}
+              * on (namespace, pod) group_left (pool) tollbooth:pod_pool:info)
+        - record: tollbooth:pool_cpu_usage:cores
+          expr: |
+            sum by (pool) (
+              rate(container_cpu_usage_seconds_total{namespace="serving", container="llama-server"}[2m])
+              * on (namespace, pod) group_left (pool) tollbooth:pod_pool:info)
+        - record: tollbooth:pool_cpu_request:cores
+          expr: |
+            sum by (pool) (
+              kube_pod_container_resource_requests{job="kube-state-metrics", namespace="serving", container="llama-server", resource="cpu"}
+              * on (namespace, pod) group_left (pool) tollbooth:pod_pool:info)
+        - record: tollbooth:pool_utilization:ratio
+          expr: clamp_max(tollbooth:pool_cpu_usage:cores / tollbooth:pool_cpu_request:cores, 1)
+        - record: tollbooth:pool_busy_cost_per_hour:usd
+          expr: tollbooth:pool_cost_per_hour:usd * on (pool) tollbooth:pool_utilization:ratio
+        - record: tollbooth:pool_idle_cost_per_hour:usd
+          expr: tollbooth:pool_cost_per_hour:usd * on (pool) (1 - tollbooth:pool_utilization:ratio)
+        - record: tollbooth:pool_replicas:count
+          expr: count by (pool) (tollbooth:pod_pool:info)
+
+        # requests-vs-usage gap per namespace (all workloads, not just model pools)
+        - record: tollbooth:namespace_cpu_request:cores
+          expr: sum by (namespace) (kube_pod_container_resource_requests{job="kube-state-metrics", resource="cpu"} * on (namespace, pod) group_left () max by (namespace, pod) (kube_pod_status_phase{job="kube-state-metrics", phase="Running"} == 1))
+        - record: tollbooth:namespace_cpu_usage:cores
+          expr: sum by (namespace) (rate(container_cpu_usage_seconds_total{container!="", container!="POD"}[2m]))
+        - record: tollbooth:namespace_memory_request:bytes
+          expr: sum by (namespace) (kube_pod_container_resource_requests{job="kube-state-metrics", resource="memory"} * on (namespace, pod) group_left () max by (namespace, pod) (kube_pod_status_phase{job="kube-state-metrics", phase="Running"} == 1))
+        - record: tollbooth:namespace_memory_usage:bytes
+          expr: sum by (namespace) (container_memory_working_set_bytes{container!="", container!="POD"})
+        - record: tollbooth:namespace_idle_cost_per_hour:usd
+          expr: |
+            clamp_min(tollbooth:namespace_cpu_request:cores - tollbooth:namespace_cpu_usage:cores, 0)
+              * scalar(max(node_cpu_hourly_cost))
+            + clamp_min(tollbooth:namespace_memory_request:bytes - tollbooth:namespace_memory_usage:bytes, 0) / 1024^3
+              * scalar(max(node_ram_hourly_cost))
+
+    - name: tollbooth.cost.tokens
+      interval: 30s
+      rules:
+        # billable tokens/s per pool, from the gateway (both replicas), mapped model -> pool
+        - record: tollbooth:pool_tokens:rate5m
+          expr: |
+            sum by (pool) (
+              sum by (model) (rate(tollbooth_tokens_total[5m]))
+              * on (model) group_left (pool) max by (model, pool) (tollbooth_model_info))
+        - record: tollbooth:team_pool_tokens:rate5m
+          expr: |
+            sum by (team, pool) (
+              sum by (team, model) (rate(tollbooth_tokens_total[5m]))
+              * on (model) group_left (pool) max by (model, pool) (tollbooth_model_info))
+        # effective: everything the pool costs (incl. idle) per 1K tokens served
+        - record: tollbooth:pool_cost_per_1k_tokens:usd
+          expr: |
+            tollbooth:pool_cost_per_hour:usd
+              / on (pool) (tollbooth:pool_tokens:rate5m * 3600 / 1000 > 0)
+        # compute: only the busy share of the pool per 1K tokens (marginal cost)
+        - record: tollbooth:pool_compute_cost_per_1k_tokens:usd
+          expr: |
+            tollbooth:pool_busy_cost_per_hour:usd
+              / on (pool) (tollbooth:pool_tokens:rate5m * 3600 / 1000 > 0)
+        # showback: busy cost split by token share
+        - record: tollbooth:team_cost_per_hour:usd
+          expr: |
+            sum by (team) (
+              tollbooth:team_pool_tokens:rate5m
+                / on (pool) group_left () tollbooth:pool_tokens:rate5m
+                * on (pool) group_left () tollbooth:pool_busy_cost_per_hour:usd)
+        # money the cache saved: avoided tokens valued at the last known compute cost
+        - record: tollbooth:team_cache_savings_per_hour:usd
+          expr: |
+            sum by (team) (
+              sum by (team, model) (rate(tollbooth_cache_saved_tokens_total[5m]))
+              * on (model) group_left (pool) max by (model, pool) (tollbooth_model_info)
+              * 3600 / 1000
+              * on (pool) group_left () last_over_time(tollbooth:pool_compute_cost_per_1k_tokens:usd[6h]))
+        - record: tollbooth:cache_hit:ratio_rate5m
+          expr: |
+            sum by (team) (rate(tollbooth_requests_total{cache="HIT"}[5m]))
+              / sum by (team) (rate(tollbooth_requests_total{cache=~"HIT|MISS"}[5m]))
+        - record: tollbooth:team_budget_used:ratio
+          expr: |
+            max by (team) (tollbooth_budget_used_tokens)
+              / on (team) max by (team) (tollbooth_budget_limit_tokens{kind="hard"})
+
+    - name: tollbooth.latency
+      interval: 30s
+      rules:
+        - record: tollbooth:request_latency_seconds:p95
+          expr: histogram_quantile(0.95, sum by (le, model) (rate(tollbooth_request_duration_seconds_bucket{cache!="HIT"}[5m])))
+        - record: tollbooth:request_latency_seconds:p50
+          expr: histogram_quantile(0.50, sum by (le, model) (rate(tollbooth_request_duration_seconds_bucket{cache!="HIT"}[5m])))
+        - record: tollbooth:ttft_seconds:p95
+          expr: histogram_quantile(0.95, sum by (le, model) (rate(tollbooth_time_to_first_token_seconds_bucket[5m])))
+        - record: tollbooth:pool_generation_tokens_per_second
+          expr: sum by (pool) (rate(llamacpp:tokens_predicted_total[2m]))
+        - record: tollbooth:pool_queue_depth
+          expr: sum by (pool) (llamacpp:requests_deferred)
