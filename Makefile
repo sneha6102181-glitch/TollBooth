@@ -110,6 +110,12 @@ lint: tools ## Everything CI lints: Go, manifests, shell, Terraform, generated d
 	./scripts/lint-manifests.sh
 	$(SHELLCHECK) -S warning scripts/*.sh
 	terraform fmt -check -recursive infra
+	terraform -chdir=infra/aws-eks-estimate init -backend=false -input=false >/dev/null
+	terraform -chdir=infra/aws-eks-estimate validate -no-color
+	@# the cost policy: formatted, strict-checked, unit-tested
+	test -z "$$(bin/opa fmt --list policies)" || { bin/opa fmt --list policies; echo 'opa fmt: files above need formatting'; exit 1; }
+	bin/opa check --strict policies
+	bin/opa test policies
 	@# dashboards are generated: the committed JSON must match tools/dashboards.py
 	python tools/dashboards.py deploy/platform/observability/dashboards >/dev/null
 	git diff --exit-code -- deploy/platform/observability/dashboards || { echo 'dashboards: run make dashboards and commit'; exit 1; }

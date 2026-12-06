@@ -1,7 +1,7 @@
 # Simulated cloud prices: the ONE place prices are defined.
 #
-# This file is a Helm values overlay for OpenCost (`make observability` passes it
-# with -f). OpenCost multiplies each container's allocation, max(request, usage),
+# This file is a Helm values overlay for OpenCost (deploy/argocd/apps/opencost.yaml passes it
+# as a values file). OpenCost multiplies each container's allocation, max(request, usage),
 # by these prices; every cost figure in Grafana and the weekly report derives
 # from them via Prometheus recording rules (deploy/platform/observability).
 #

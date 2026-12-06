@@ -1,0 +1,68 @@
+# Cost check for pull requests that change the EKS estimate: Infracost prices the base
+# branch and the PR, posts the difference as a PR comment, and the OPA policy decides
+# whether the change is within config/cost-policy.yaml.
+#
+# The policy and its thresholds are read from the BASE branch, so a PR cannot loosen the
+# gate it is checked against. Pull requests from forks get no secrets, so this check only
+# runs for branches in this repository.
+name: infracost
+on:
+  pull_request:
+    paths:
+      - infra/aws-eks-estimate/**
+      - policies/**
+      - config/cost-policy.yaml
+      - .github/workflows/infracost.yml
+
+permissions:
+  contents: read
+  pull-requests: write   # the cost comment
+
+concurrency:
+  group: infracost-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  cost:
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    env:
+      INFRACOST_API_KEY: ${{ secrets.INFRACOST_API_KEY }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false, path: pr }
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false, path: base, ref: "${{ github.event.pull_request.base.sha }}" }
+      - name: Cache pinned tools
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: base/bin
+          key: tools-${{ runner.os }}-${{ hashFiles('base/config/tools.lock', 'base/scripts/tools.sh') }}
+      # tools from the base branch too: the PR's tools.lock is not trusted yet
+      - run: make -C base tools
+
+      - name: Price base and PR
+        working-directory: pr
+        run: |
+          ../base/bin/infracost breakdown --path ../base/infra/aws-eks-estimate \
+            --format json --out-file /tmp/base.json
+          ../base/bin/infracost diff --path infra/aws-eks-estimate \
+            --compare-to /tmp/base.json --format json --out-file /tmp/diff.json
+          ../base/bin/infracost diff --path infra/aws-eks-estimate \
+            --compare-to /tmp/base.json --format diff | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Comment on the pull request
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          base/bin/infracost comment github --path /tmp/diff.json --repo "$GITHUB_REPOSITORY" \
+            --pull-request "$PR" --github-token "$GH_TOKEN" --behavior update
+
+      - name: Cost policy (OPA, from the base branch)
+        working-directory: base
+        run: |
+          bin/opa eval -d policies/infracost.rego -d config/cost-policy.yaml -i /tmp/diff.json \
+            'data.infracost.summary' --format raw | tee -a "$GITHUB_STEP_SUMMARY"
+          bin/opa eval --fail-defined -d policies/infracost.rego -d config/cost-policy.yaml \
+            -i /tmp/diff.json 'data.infracost.deny[msg]' --format pretty

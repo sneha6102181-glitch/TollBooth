@@ -1,0 +1,10 @@
+# Cost guardrails for infra/aws-eks-estimate, enforced on pull requests by
+# policies/infracost.rego (.github/workflows/infracost.yml). A PR that breaks any of them
+# fails its cost check; the Infracost comment on the PR shows what changed.
+#
+# CI reads this file (and the policy) from the base branch, so a pull request cannot
+# loosen the gate it is being checked against.
+cost_policy:
+  monthly_budget_usd: 900   # the whole estimate
+  max_increase_usd: 150     # what one change may add per month
+  max_increase_pct: 25      # ... or as a share of the current estimate
