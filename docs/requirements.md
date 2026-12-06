@@ -17,7 +17,7 @@ Then run `wsl --shutdown` and restart Docker Desktop.
 |---|---|---|
 | Phase 1: cluster + chat (0.5B) + batch (1.5B) | 1.75 GiB | idle, after one request each |
 | Phase 2: + Postgres, Valkey, 2× gateway | 3.49 GiB | after smoke tests; llama-server batch 1.9 GB (incl. mmapped model pages), chat 0.58 GB, kube-apiserver 0.29 GB, Postgres 41 MB, Valkey 9 MB, gateway ~5 MB each |
-| Phase 3: + Prometheus, Grafana, Alertmanager, Loki, Alloy, Tempo, OpenCost | 6.4 GiB | under traffic. Grafana 456 MB (Grafana 13 baseline; OOMKilled at a 256Mi limit), kube-apiserver 680 MB (Prometheus Operator CRDs), Prometheus 294 MB, Loki 69 MB, OpenCost 114 MB, Alloy 107 MB, Tempo 83 MB |
+| Phase 3: + Prometheus, Grafana, Alertmanager, Loki, Alloy, Tempo, OpenCost | 5.5–6.4 GiB | 5.46 GiB right after `make up` + smoke + traffic + demo-budget on a fresh cluster; 6.4 GiB after hours of use (Prometheus TSDB and page cache grow). Grafana 456 MB (Grafana 13 baseline; OOMKilled at a 256Mi limit), kube-apiserver 680 MB (Prometheus Operator CRDs), Prometheus 294 MB, Loki 69 MB, OpenCost 114 MB, Alloy 107 MB, Tempo 83 MB |
 
 (Updated each phase from real measurements. Node memory from `docker stats` includes page cache,
 so treat it as an upper bound; per-container numbers come from `crictl stats`.)

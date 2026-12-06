@@ -151,11 +151,18 @@ spec:
       interval: 30s
       rules:
         - record: tollbooth:request_latency_seconds:p95
-          expr: histogram_quantile(0.95, sum by (le, model) (rate(tollbooth_request_duration_seconds_bucket{cache!="HIT"}[5m])))
+          expr: |
+            histogram_quantile(0.95, sum by (le, model) (rate(tollbooth_request_duration_seconds_bucket{cache!="HIT"}[5m])))
+              and on (model) sum by (model) (rate(tollbooth_request_duration_seconds_count{cache!="HIT"}[5m])) > 0
         - record: tollbooth:request_latency_seconds:p50
-          expr: histogram_quantile(0.50, sum by (le, model) (rate(tollbooth_request_duration_seconds_bucket{cache!="HIT"}[5m])))
+          expr: |
+            histogram_quantile(0.50, sum by (le, model) (rate(tollbooth_request_duration_seconds_bucket{cache!="HIT"}[5m])))
+              and on (model) sum by (model) (rate(tollbooth_request_duration_seconds_count{cache!="HIT"}[5m])) > 0
         - record: tollbooth:ttft_seconds:p95
-          expr: histogram_quantile(0.95, sum by (le, model) (rate(tollbooth_time_to_first_token_seconds_bucket[5m])))
+          # only streaming requests record TTFT; without this filter a quiet window gives 0/0 = NaN
+          expr: |
+            histogram_quantile(0.95, sum by (le, model) (rate(tollbooth_time_to_first_token_seconds_bucket[5m])))
+              and on (model) sum by (model) (rate(tollbooth_time_to_first_token_seconds_count[5m])) > 0
         - record: tollbooth:pool_generation_tokens_per_second
           expr: sum by (pool) (rate(llamacpp:tokens_predicted_total[2m]))
         - record: tollbooth:pool_queue_depth
