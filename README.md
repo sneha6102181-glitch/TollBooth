@@ -11,7 +11,7 @@
 - **Phase 2** (done): Go gateway with metering, budgets and cache.
 - **Phase 3** (done): observability and cost: Prometheus, Grafana, Loki, Tempo and OpenCost; cost per team and per 1K tokens; budget alerts.
 - **Phase 4** (done): autoscaling: KEDA on in-flight requests, batch pool scales to zero, gateway-side load balancing, k6 load tests.
-- **Phase 5** (in progress): CI/CD and GitOps: Argo CD deploys from git, Sealed Secrets, signed gateway image pinned by digest, NetworkPolicies, cost gate on infra PRs. Left: the first real Infracost run and the weekly cost report.
+- **Phase 5** (done): CI/CD and GitOps: Argo CD deploys from git, Sealed Secrets, signed gateway image pinned by digest, NetworkPolicies, cost gate on infra PRs, weekly cost benchmark in CI.
 
 ## Quickstart
 ```bash
@@ -123,7 +123,13 @@ Argo CD (polls every ~60 s) ── rolls it out
 - **Cost gate:** `infra/aws-eks-estimate` is Tollbooth described on AWS EKS (never applied).
   A PR that changes it gets an Infracost comment, and fails if it breaks the limits in
   `config/cost-policy.yaml`, read from the base branch so a PR can't loosen its own gate.
-- **CLIs** in CI and on the laptop are the same nine binaries, sha256-pinned
+- **Weekly cost benchmark:** every Monday a workflow builds the whole stack from `main` on a
+  fresh kind cluster in a GitHub runner (4 vCPU: up in 443 s), sends 20 minutes of the same
+  synthetic chat traffic and commits `reports/ci-benchmark-<date>.md`. Same workload every
+  week, so a change that makes $/1K tokens worse shows up as a jump between reports. First
+  run: 1,467 requests, 0 errors, $0.00063 per 1K tokens incl. idle, 58% of the chat pool's
+  cost idle, p95 3.83 s.
+- **CLIs** in CI and on the laptop are the same ten binaries, sha256-pinned
   (`make tools`, `config/tools.lock`); third-party actions are pinned to commit SHAs.
 
 Details: [ADR-0007](docs/adr/0007-gitops-and-supply-chain.md),

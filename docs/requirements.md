@@ -37,5 +37,5 @@ Loki's rules sidecar (75 MB), and stopped loading ~30 bundled kube-prometheus da
 On Windows, install with `winget` and **run `make` from Git Bash**.
 
 `make tools` installs the project CLIs (kubeconform, golangci-lint, opa, cosign, syft, trivy,
-kubeseal, infracost, argocd) into `./bin` at the versions in `config/tools.lock`, each
+kubeseal, infracost, argocd, kind) into `./bin` at the versions in `config/tools.lock`, each
 sha256-checked. `make up` runs it.

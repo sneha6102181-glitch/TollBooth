@@ -89,8 +89,8 @@ reviewed. The digest in git is the image that runs, and `git log` on the kustomi
 is the deploy history.
 
 ### 4. The CI tools are pinned and checked like dependencies
-`make tools` installs nine CLIs (kubeconform, golangci-lint, opa, cosign, syft, trivy,
-kubeseal, infracost, argocd) into `./bin`, each checked against the sha256 in
+`make tools` installs ten CLIs (kubeconform, golangci-lint, opa, cosign, syft, trivy,
+kubeseal, infracost, argocd, kind) into `./bin`, each checked against the sha256 in
 `config/tools.lock`. CI uses the same binaries as the laptop, and runs them instead of
 third-party actions; the actions that remain are pinned to commit SHAs. Verified: a wrong
 hash stops the install.
