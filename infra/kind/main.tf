@@ -39,9 +39,12 @@ resource "kind_cluster" "this" {
       YAML
       ]
 
+      # Host model cache, read once by `make models-node`, which copies the weights to
+      # /models on the node's own disk. Reading through this Docker Desktop (9p) share
+      # took 4-25 s per 1.5B model load, depending on Windows' file cache (ADR-0003).
       extra_mounts {
         host_path      = local.models_dir
-        container_path = "/models"
+        container_path = "/models-src"
         read_only      = true
       }
 

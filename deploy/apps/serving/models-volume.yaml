@@ -1,4 +1,4 @@
-# Model weights live on the host (.cache/models -> kind node /models).
+# Model weights: host .cache/models -> copied to the kind node's disk at /models (make models-node).
 # Exposed through a PV/PVC instead of a hostPath in the pod spec so the namespace
 # can enforce the "restricted" Pod Security level. In a cloud cluster this PV
 # would be EFS/Filestore or an OCI model image; the Deployments would not change.

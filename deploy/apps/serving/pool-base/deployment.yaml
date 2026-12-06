@@ -51,7 +51,7 @@ spec:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
             capabilities: { drop: [ALL] }
-          startupProbe:      # model load: ~2 s (0.5B) to ~10 s (1.5B) from page cache
+          startupProbe:      # model load measured 1.2-1.7 s (1.5B, weights on node disk, mmap)
             httpGet: { path: /health, port: http }
             periodSeconds: 2
             failureThreshold: 90

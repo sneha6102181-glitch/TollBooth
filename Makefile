@@ -23,14 +23,14 @@ export CTX
 
 ##@ Lifecycle
 .PHONY: up down
-up: check-tools models cluster images secrets observability serving data gateway ## Build everything from zero
+up: check-tools models cluster models-node images secrets observability serving data gateway ## Build everything from zero
 	@echo "Tollbooth is up. Try: make smoke"
 
 down: ## Destroy the local cluster (models stay cached in .cache/)
 	$(TF) destroy -auto-approve -input=false
 
 ##@ Building blocks
-.PHONY: check-tools models cluster images serving secrets data gateway-image gateway
+.PHONY: check-tools models cluster models-node images serving secrets data gateway-image gateway
 check-tools: ## Verify prerequisites and Docker memory
 	@./scripts/check-tools.sh
 
@@ -40,6 +40,9 @@ models: ## Download + verify GGUF models (cached)
 cluster: ## Create the kind cluster with Terraform
 	$(TF) init -input=false -upgrade=false >/dev/null
 	$(TF) apply -auto-approve -input=false
+
+models-node: ## Copy model weights onto the kind node's disk (fast loads; the host share is slow)
+	@./scripts/models-node.sh $(CLUSTER)-control-plane
 
 images: ## Side-load pinned third-party images into kind (avoids re-pulls)
 	@CLUSTER=$(CLUSTER) ./scripts/kind-load.sh $(LLAMA_IMAGE)
