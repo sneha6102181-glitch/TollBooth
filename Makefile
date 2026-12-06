@@ -126,9 +126,15 @@ smoke: ## End-to-end checks: model pools + gateway
 	@./scripts/smoke-gateway.sh
 
 ##@ Demos & reports
-.PHONY: demo-budget traffic report
+.PHONY: demo-budget demo-scale load-test traffic report
 demo-budget: ## A team blows its budget: warnings -> 429s -> alerts -> dashboard
 	@./scripts/demo-budget.sh
+
+demo-scale: ## Scale from zero (batch) and scale out under load (chat), with k6
+	./scripts/demo-scale.sh
+
+load-test: ## k6 against the chat pool: RATE=3 HOLD=3m by default [FIXED=n pins n replicas]
+	./scripts/load-test.sh
 
 traffic: ## 3 minutes of mixed multi-team traffic (feeds the dashboards)
 	@./scripts/traffic.sh 180

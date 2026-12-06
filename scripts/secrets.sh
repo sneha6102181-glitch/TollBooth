@@ -10,13 +10,15 @@ rand() { head -c 64 /dev/urandom | od -An -tx1 | tr -d ' \n' | head -c "$1"; }
 
 [[ -f .secrets/postgres-password ]] || rand 32 > .secrets/postgres-password
 [[ -f .secrets/valkey-password ]]   || rand 32 > .secrets/valkey-password
-if [[ ! -f .secrets/api-keys.env ]]; then
-  # one key per team in deploy/apps/gateway/teams.yaml: tb_<team>_<32 hex>
-  for t in $(grep -E '^  - id:' deploy/apps/gateway/teams.yaml | awk '{print $3}'); do
-    echo "$t=tb_${t//-/_}_$(rand 32)"
-  done > .secrets/api-keys.env
-  echo "[secrets] generated API keys in .secrets/api-keys.env"
-fi
+# one key per team in deploy/apps/gateway/teams.yaml: tb_<team>_<32 hex>. Existing keys
+# are kept; teams added later get a key appended.
+touch .secrets/api-keys.env
+for t in $(grep -E '^  - id:' deploy/apps/gateway/teams.yaml | awk '{print $3}'); do
+  if ! grep -q "^$t=" .secrets/api-keys.env; then
+    echo "$t=tb_${t//-/_}_$(rand 32)" >> .secrets/api-keys.env
+    echo "[secrets] generated API key for team $t in .secrets/api-keys.env"
+  fi
+done
 [[ -f .secrets/grafana-password ]] || rand 20 > .secrets/grafana-password
 PGPW=$(cat .secrets/postgres-password); VKPW=$(cat .secrets/valkey-password)
 

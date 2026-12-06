@@ -38,3 +38,11 @@ teams:
     rpm: 60
     burst: 10
     allowed_models: [qwen2.5-1.5b-instruct, qwen2.5-0.5b-instruct]
+
+  - id: loadtest
+    name: Synthetic load (k6, make demo-scale). Shows up in showback like any team.
+    monthly_token_budget: 5000000
+    soft_limit_pct: 90
+    rpm: 6000
+    burst: 200
+    allowed_models: [qwen2.5-0.5b-instruct, qwen2.5-1.5b-instruct]
