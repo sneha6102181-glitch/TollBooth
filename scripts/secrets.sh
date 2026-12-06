@@ -29,10 +29,7 @@ PGPW=$(cat .secrets/postgres-password); VKPW=$(cat .secrets/valkey-password)
 
 for ns in data gateway monitoring; do
   $K create namespace "$ns" --dry-run=client -o yaml | $K apply -f - >/dev/null
-done
-# monitoring runs third-party charts that don't all meet "restricted"; enforce baseline, warn on restricted
-$K label namespace monitoring --overwrite pod-security.kubernetes.io/enforce=baseline \
-  pod-security.kubernetes.io/warn=restricted tollbooth.dev/cost-center=platform-observability >/dev/null
+done   # so the secrets can be applied before Argo CD syncs; labels come from each namespace's manifest
 KEYS=.secrets/sealing-keys.json
 KUBESEAL=${KUBESEAL:-bin/kubeseal}
 [[ -f $KEYS ]] || { echo "[secrets] $KEYS missing: run make sealed-secrets first" >&2; exit 1; }
@@ -59,9 +56,13 @@ seal() {
   echo "[secrets] sealed $ns/$name -> $out"
 }
 
-seal data postgres-credentials deploy/apps/data/sealed-postgres-credentials.yaml   --from-literal=username=tollbooth --from-literal=password="$PGPW"
+seal data postgres-credentials deploy/apps/data/sealed-postgres-credentials.yaml \
+  --from-literal=username=tollbooth --from-literal=password="$PGPW"
 seal data valkey-credentials deploy/apps/data/sealed-valkey-credentials.yaml --from-literal=password="$VKPW"
-seal gateway gateway-backends deploy/apps/gateway/sealed-gateway-backends.yaml   --from-literal=DATABASE_URL="postgres://tollbooth:${PGPW}@postgres.data.svc:5432/tollbooth?sslmode=disable"   --from-literal=REDIS_PASSWORD="$VKPW"
+seal gateway gateway-backends deploy/apps/gateway/sealed-gateway-backends.yaml \
+  --from-literal=DATABASE_URL="postgres://tollbooth:${PGPW}@postgres.data.svc:5432/tollbooth?sslmode=disable" \
+  --from-literal=REDIS_PASSWORD="$VKPW"
 seal gateway api-keys deploy/apps/gateway/sealed-api-keys.yaml --from-file=api-keys.env=.secrets/api-keys.env
-seal monitoring grafana-admin deploy/platform/observability/sealed-grafana-admin.yaml   --from-literal=admin-user=admin --from-literal=admin-password="$(cat .secrets/grafana-password)"
+seal monitoring grafana-admin deploy/platform/monitoring/sealed-grafana-admin.yaml \
+  --from-literal=admin-user=admin --from-literal=admin-password="$(cat .secrets/grafana-password)"
 echo "[secrets] SealedSecrets applied"

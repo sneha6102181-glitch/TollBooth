@@ -1,0 +1,10 @@
+# The monitoring namespace runs third-party charts that don't all meet "restricted": enforce
+# "baseline", warn on "restricted" so the gap stays visible.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: monitoring
+  labels:
+    pod-security.kubernetes.io/enforce: baseline
+    pod-security.kubernetes.io/warn: restricted
+    tollbooth.dev/cost-center: platform-observability

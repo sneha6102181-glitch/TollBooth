@@ -31,6 +31,8 @@ jobs:
       contents: read
       packages: write   # push to GHCR (main only)
       id-token: write   # OIDC token for keyless signing (main only)
+    outputs:
+      digest: ${{ steps.push.outputs.digest }}
     env:
       IMAGE: ghcr.io/${{ github.repository_owner }}/tollbooth-gateway
       PUBLISH: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
@@ -103,3 +105,31 @@ jobs:
             --certificate-oidc-issuer https://token.actions.githubusercontent.com \
             --certificate-identity "$IDENTITY" > /dev/null
           echo "signed and SBOM-attested; verified against $IDENTITY" >> "$GITHUB_STEP_SUMMARY"
+
+  # GitOps hand-off: point deploy/apps/gateway at the image just signed and verified.
+  # Argo CD rolls it out within a minute. A separate job, so only this small step can
+  # write to the repo; the build job above has read-only access to the code.
+  # (Commits made with GITHUB_TOKEN don't trigger workflows, so this can't loop.)
+  deploy:
+    needs: gateway
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Pin the new digest in deploy/apps/gateway
+        env:
+          DIGEST: ${{ needs.gateway.outputs.digest }}
+        run: |
+          [[ $DIGEST =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "unexpected digest '$DIGEST'"; exit 1; }
+          f=deploy/apps/gateway/kustomization.yaml
+          sed -i -E "s|^(    digest: )sha256:[0-9a-f]{64}$|\1$DIGEST|" "$f"
+          grep -q "digest: $DIGEST" "$f" || { echo "digest line not found in $f"; exit 1; }
+          if git diff --quiet; then echo "already pinned"; exit 0; fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -qam "Deploy gateway ${GITHUB_SHA::7} (${DIGEST:7:12})" \
+            -m "Signed and SBOM-attested by the images workflow, run $GITHUB_RUN_ID."
+          for _ in 1 2 3; do git push && exit 0; git pull --rebase -q; done
+          exit 1

@@ -13,27 +13,22 @@ REGISTRY    ?= ghcr.io/sneha6102181-glitch
 GATEWAY_IMG := $(REGISTRY)/tollbooth-gateway:dev
 HELM        := helm --kube-context $(CTX)
 
-# pinned chart versions (bumped deliberately, never "latest")
-KPS_VERSION      := 94.5.0
-LOKI_VERSION     := 7.7.0
-ALLOY_VERSION    := 1.16.0
-OPENCOST_VERSION := 2.5.35
-KEDA_VERSION     := 2.21.1
-# sealed-secrets: chart version; it ships controller 0.41.2, the same as the pinned kubeseal
-SEALED_SECRETS_VERSION := 2.22.0
+# Argo CD chart (= Argo CD v3.6.4, the pinned argocd CLI). The platform charts' versions
+# are pinned in deploy/argocd/apps/*.yaml: Argo CD installs them, not this Makefile.
+ARGOCD_VERSION := 10.20.4
 
 export CTX
 
 ##@ Lifecycle
 .PHONY: up down
-up: check-tools models cluster models-node images sealed-secrets secrets observability keda serving data gateway ## Build everything from zero
-	@echo "Tollbooth is up. Try: make smoke"
+up: check-tools models cluster models-node images tools argocd sync ## Build everything from zero; Argo CD deploys it from git
+	@echo "Tollbooth is up. Try: make smoke   (Argo CD: make argocd-ui)"
 
 down: ## Destroy the local cluster (models stay cached in .cache/)
 	$(TF) destroy -auto-approve -input=false
 
 ##@ Building blocks
-.PHONY: check-tools models cluster models-node images serving sealed-secrets secrets data gateway-image gateway
+.PHONY: check-tools models cluster models-node images argocd sync secrets dashboards
 check-tools: ## Verify prerequisites and Docker memory
 	@./scripts/check-tools.sh
 
@@ -50,31 +45,18 @@ models-node: ## Copy model weights onto the kind node's disk (fast loads; the ho
 images: ## Side-load pinned third-party images into kind (avoids re-pulls)
 	@CLUSTER=$(CLUSTER) ./scripts/kind-load.sh $(LLAMA_IMAGE)
 
-serving: ## Deploy the llama.cpp model pools
-	$(KUBECTL) apply -k deploy/apps/serving
-	$(KUBECTL) -n serving rollout status deploy/llm-chat --timeout=180s
-	$(KUBECTL) -n serving rollout status deploy/llm-batch --timeout=180s
+argocd: tools ## Install Argo CD, restore the sealing key, apply the root app (app-of-apps)
+	$(KUBECTL) create namespace argocd --dry-run=client -o yaml | $(KUBECTL) apply -f - >/dev/null
+	@helm repo add argo https://argoproj.github.io/argo-helm >/dev/null && helm repo update argo >/dev/null
+	$(HELM) upgrade --install argocd argo/argo-cd --version $(ARGOCD_VERSION) \
+	  -n argocd -f deploy/argocd/values.yaml --wait --timeout 5m
+	@# before Argo CD installs the controller, so it decrypts the SealedSecrets in git
+	@./scripts/sealed-secrets.sh restore
+	$(KUBECTL) apply -f deploy/argocd/root.yaml
 
-sealed-secrets: helm-repos tools ## Sealed Secrets controller; sealing key restored from / backed up to .secrets/
-	@CTX=$(CTX) SEALED_SECRETS_VERSION=$(SEALED_SECRETS_VERSION) ./scripts/sealed-secrets.sh
-
-secrets: tools ## Generate dev secrets in .secrets/, seal changed ones into git, apply
-	@CTX=$(CTX) ./scripts/secrets.sh
-
-data: ## Deploy Postgres + Valkey
-	$(KUBECTL) apply -k deploy/apps/data
-	$(KUBECTL) -n data rollout status statefulset/postgres --timeout=180s
-	$(KUBECTL) -n data rollout status deploy/valkey --timeout=120s
-
-gateway-image: ## Build the gateway image and load it into kind
-	docker build -q -t $(GATEWAY_IMG) --build-arg VERSION=$$(git rev-parse --short HEAD) gateway
-	@CLUSTER=$(CLUSTER) ./scripts/kind-load.sh $(GATEWAY_IMG)
-
-gateway: gateway-image ## Deploy the gateway (init container seeds teams + key hashes)
-	$(KUBECTL) apply -k deploy/apps/gateway
-	@# :dev tag is reused across builds, so force new pods to pick up the new image
-	$(KUBECTL) -n gateway rollout restart deploy/gateway
-	$(KUBECTL) -n gateway rollout status deploy/gateway --timeout=180s
+sync: ## Wait until Argo CD has every app Synced + Healthy, back up sealing keys
+	@./scripts/argocd-wait.sh
+	@./scripts/sealed-secrets.sh backup
 	@# KEDA sees batch demand only through Prometheus scraping the gateway. A new
 	@# ServiceMonitor reaches Prometheus's config through a secret volume, which kubelet
 	@# syncs about a minute later; until then a request to the batch pool at zero waits
@@ -84,37 +66,37 @@ gateway: gateway-image ## Deploy the gateway (init container seeds teams + key h
 	    | jq -e '.data.result[0].value[1] | tonumber >= 1' >/dev/null 2>&1 && { echo ' ok'; exit 0; }; \
 	  printf .; sleep 3; done; echo; echo 'gateway not scraped after 180s: check the ServiceMonitor'; exit 1
 
-.PHONY: helm-repos observability dashboards
-helm-repos:
-	@helm repo add prometheus-community https://prometheus-community.github.io/helm-charts >/dev/null
-	@helm repo add grafana https://grafana.github.io/helm-charts >/dev/null
-	@helm repo add opencost https://opencost.github.io/opencost-helm-chart >/dev/null
-	@helm repo add kedacore https://kedacore.github.io/charts >/dev/null
-	@helm repo add sealed-secrets https://bitnami.github.io/sealed-secrets >/dev/null
-	@helm repo update >/dev/null
+secrets: tools ## Generate dev secrets in .secrets/, seal changed ones into git (commit + push them)
+	@CTX=$(CTX) ./scripts/secrets.sh
 
-observability: helm-repos dashboards ## Prometheus, Grafana, Alertmanager, Loki, Alloy, Tempo, OpenCost + rules/dashboards
-	$(HELM) upgrade --install kps prometheus-community/kube-prometheus-stack --version $(KPS_VERSION) \
-	  -n monitoring -f deploy/platform/kube-prometheus-stack/values.yaml --wait --timeout 10m
-	$(HELM) upgrade --install loki grafana/loki --version $(LOKI_VERSION) \
-	  -n monitoring -f deploy/platform/loki/values.yaml --wait --timeout 5m
-	$(HELM) upgrade --install alloy grafana/alloy --version $(ALLOY_VERSION) \
-	  -n monitoring -f deploy/platform/alloy/values.yaml --wait --timeout 5m
-	$(HELM) upgrade --install opencost opencost/opencost --version $(OPENCOST_VERSION) \
-	  -n monitoring -f deploy/platform/opencost/values.yaml -f config/pricing.yaml --wait --timeout 5m
-	$(KUBECTL) apply -k deploy/platform/tempo
-	$(KUBECTL) apply -k deploy/platform/observability
-
-dashboards: ## Regenerate Grafana dashboard JSON from tools/dashboards.py
+dashboards: ## Regenerate Grafana dashboard JSON from tools/dashboards.py (commit + push to deploy)
 	@python tools/dashboards.py deploy/platform/observability/dashboards
 
-.PHONY: keda
-keda: helm-repos ## KEDA (autoscaling for the model pools); before `serving`, which has ScaledObjects
-	$(KUBECTL) create namespace keda --dry-run=client -o yaml | $(KUBECTL) apply -f - >/dev/null
-	$(KUBECTL) label namespace keda --overwrite pod-security.kubernetes.io/enforce=restricted \
-	  tollbooth.dev/cost-center=platform-autoscaling >/dev/null
-	$(HELM) upgrade --install keda kedacore/keda --version $(KEDA_VERSION) \
-	  -n keda -f deploy/platform/keda/values.yaml --wait --timeout 5m
+##@ Develop (Argo CD deploys main; these step around it for one app)
+.PHONY: argocd-ui dev-pause dev-resume gateway-dev
+argocd-ui: ## Argo CD UI on http://localhost:8081 (user admin; prints the password)
+	@echo "password: $$($(KUBECTL) -n argocd get secret argocd-initial-admin-secret -o jsonpath='{.data.password}' | base64 -d)"
+	$(KUBECTL) -n argocd port-forward svc/argocd-server 8081:80
+
+dev-pause: ## Stop Argo CD syncing APP (e.g. APP=serving), to try unpushed changes with kubectl
+	@test -n "$(APP)" || { echo 'usage: make dev-pause APP=<application>'; exit 1; }
+	@# the root app would put the child's sync policy back from git, so pause it too
+	$(KUBECTL) -n argocd patch application root --type merge -p '{"spec":{"syncPolicy":{"automated":null}}}'
+	$(KUBECTL) -n argocd patch application $(APP) --type merge -p '{"spec":{"syncPolicy":{"automated":null}}}'
+
+dev-resume: ## Give the cluster back to Argo CD: git wins again (undoes local kubectl changes)
+	$(KUBECTL) apply -f deploy/argocd/root.yaml
+	@./scripts/argocd-wait.sh
+
+gateway-dev: ## Build the gateway locally and run it instead of the signed image (pauses Argo CD for it)
+	@$(MAKE) dev-pause APP=gateway
+	docker build -q -t $(GATEWAY_IMG) --build-arg VERSION=$$(git rev-parse --short HEAD)-dirty gateway
+	@CLUSTER=$(CLUSTER) ./scripts/kind-load.sh $(GATEWAY_IMG)
+	$(KUBECTL) -n gateway set image deploy/gateway gateway=$(GATEWAY_IMG) seed=$(GATEWAY_IMG)
+	@# :dev is reused across builds, so force new pods to pick up the new image
+	$(KUBECTL) -n gateway rollout restart deploy/gateway
+	$(KUBECTL) -n gateway rollout status deploy/gateway --timeout=180s
+	@echo "running the local build; make dev-resume returns to the signed image from git"
 
 ##@ Test
 .PHONY: tools lint test test-race

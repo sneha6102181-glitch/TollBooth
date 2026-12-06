@@ -1,0 +1,24 @@
+# The app-of-apps: one Application that deploys the Applications in deploy/argocd/apps,
+# which deploy everything else. Applied once by `make up`; after that, git is the
+# source of truth: a change merged to main is live within about a minute.
+#
+# Order comes from sync waves on the child Applications (-5 Sealed Secrets ... 1 gateway);
+# deploy/argocd/values.yaml gives Applications a health status so each wave waits for
+# the previous one to be Healthy.
+#
+# Deleting an Application here does not delete what it deployed (no finalizers): data
+# in Postgres and the PVs is never one bad commit away from being pruned.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: root
+  namespace: argocd
+spec:
+  project: default
+  source:
+    repoURL: https://github.com/sneha6102181-glitch/TollBooth.git
+    targetRevision: main
+    path: deploy/argocd/apps
+  destination: { server: https://kubernetes.default.svc, namespace: argocd }
+  syncPolicy:
+    automated: { prune: true, selfHeal: true }

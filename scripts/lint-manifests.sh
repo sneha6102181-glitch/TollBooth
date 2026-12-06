@@ -32,4 +32,11 @@ for dir in $(find deploy -name kustomization.yaml -printf '%h\n' | sort); do
     END { check() }')
   if [[ -n $missing ]]; then fail=1; echo "  no metadata.namespace: $missing"; fi
 done
+
+# Argo CD Applications: plain files, not a kustomization
+out=$("$KUBECONFORM" -strict -summary \
+  -schema-location "https://raw.githubusercontent.com/datreeio/CRDs-catalog/$CRD_CATALOG/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json" \
+  deploy/argocd/root.yaml deploy/argocd/apps/*.yaml 2>&1) || fail=1
+echo "deploy/argocd: $(tail -1 <<<"$out")"
+grep -v '^Summary' <<<"$out" | sed 's/^/  /' || true
 exit $fail

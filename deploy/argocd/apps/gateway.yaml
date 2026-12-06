@@ -1,0 +1,17 @@
+# The gateway; after data, which its init container seeds.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: gateway
+  namespace: argocd
+  annotations: { argocd.argoproj.io/sync-wave: "1" }
+spec:
+  project: default
+  destination: { server: https://kubernetes.default.svc, namespace: gateway }
+  source:
+    repoURL: https://github.com/sneha6102181-glitch/TollBooth.git
+    targetRevision: main
+    path: deploy/apps/gateway
+  syncPolicy:
+    automated: { prune: true, selfHeal: true }
+    retry: { limit: 5, backoff: { duration: 10s, factor: 2, maxDuration: 3m } }

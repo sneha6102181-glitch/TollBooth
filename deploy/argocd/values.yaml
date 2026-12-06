@@ -1,0 +1,52 @@
+# Argo CD (chart 10.20.4 = Argo CD v3.6.4, same as the pinned argocd CLI), trimmed for a
+# single-user laptop cluster. It deploys everything under deploy/ from the GitHub repo.
+#
+# Removed, with the reason:
+#   dex                  no SSO: one local admin user (password in argocd-initial-admin-secret)
+#   notifications        alerts already go through Alertmanager
+#   applicationSet       the app-of-apps is a plain directory of Applications
+# Argo CD itself is installed by `make up` (helm), not by Argo CD: the bootstrap step.
+
+dex: { enabled: false }
+notifications: { enabled: false }
+applicationSet: { replicas: 0 }
+
+configs:
+  params:
+    # UI and API over plain HTTP through `kubectl port-forward` only (no Ingress).
+    server.insecure: true
+  cm:
+    # Child Applications get a health status, so sync waves in the app-of-apps wait for
+    # each wave to be Healthy before starting the next. Argo CD removed this default in
+    # 1.8; without it, all waves are applied at once and CRD-dependent apps fail first.
+    resource.customizations.health.argoproj.io_Application: |
+      hs = {}
+      hs.status = "Progressing"
+      hs.message = ""
+      if obj.status ~= nil and obj.status.health ~= nil then
+        hs.status = obj.status.health.status
+        if obj.status.health.message ~= nil then hs.message = obj.status.health.message end
+      end
+      return hs
+    # Check git every 60 s instead of 120-180 s, so a push shows up within a minute.
+    timeout.reconciliation: 60s
+    timeout.reconciliation.jitter: 10s
+
+# Requests and limits like every other pod. Rendering kube-prometheus-stack is the
+# repo-server's peak; the controller's memory grows with the number of tracked objects.
+controller:
+  resources:
+    requests: { cpu: 50m, memory: 192Mi }
+    limits: { memory: 512Mi }
+repoServer:
+  resources:
+    requests: { cpu: 20m, memory: 64Mi }
+    limits: { memory: 384Mi }
+server:
+  resources:
+    requests: { cpu: 10m, memory: 48Mi }
+    limits: { memory: 192Mi }
+redis:
+  resources:
+    requests: { cpu: 10m, memory: 16Mi }
+    limits: { memory: 64Mi }

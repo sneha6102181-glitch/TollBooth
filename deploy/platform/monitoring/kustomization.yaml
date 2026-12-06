@@ -1,0 +1,7 @@
+# Applied before the monitoring charts: the namespace with its Pod Security labels, and
+# Grafana's admin credentials, which the kube-prometheus-stack chart expects to exist.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - namespace.yaml
+  - sealed-grafana-admin.yaml   # make secrets

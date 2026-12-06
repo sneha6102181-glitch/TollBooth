@@ -1,0 +1,26 @@
+# Ships pod logs to Loki.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: alloy
+  namespace: argocd
+  annotations: { argocd.argoproj.io/sync-wave: "-2" }
+spec:
+  project: default
+  destination: { server: https://kubernetes.default.svc, namespace: monitoring }
+  sources:
+    - repoURL: https://grafana.github.io/helm-charts
+      chart: alloy
+      targetRevision: 1.16.0
+      helm:
+        releaseName: alloy
+        valueFiles:
+          - $values/deploy/platform/alloy/values.yaml
+    - repoURL: https://github.com/sneha6102181-glitch/TollBooth.git
+      targetRevision: main
+      ref: values
+  syncPolicy:
+    automated: { prune: true, selfHeal: true }
+    syncOptions:
+      - ServerSideApply=true   # some chart CRDs exceed the client-side apply size limit; one apply mode for all charts
+    retry: { limit: 5, backoff: { duration: 10s, factor: 2, maxDuration: 3m } }

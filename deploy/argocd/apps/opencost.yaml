@@ -1,0 +1,27 @@
+# Cost allocation; prices from config/pricing.yaml, the same file the report generator reads.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: opencost
+  namespace: argocd
+  annotations: { argocd.argoproj.io/sync-wave: "-2" }
+spec:
+  project: default
+  destination: { server: https://kubernetes.default.svc, namespace: monitoring }
+  sources:
+    - repoURL: https://opencost.github.io/opencost-helm-chart
+      chart: opencost
+      targetRevision: 2.5.35
+      helm:
+        releaseName: opencost
+        valueFiles:
+          - $values/deploy/platform/opencost/values.yaml
+          - $values/config/pricing.yaml
+    - repoURL: https://github.com/sneha6102181-glitch/TollBooth.git
+      targetRevision: main
+      ref: values
+  syncPolicy:
+    automated: { prune: true, selfHeal: true }
+    syncOptions:
+      - ServerSideApply=true   # some chart CRDs exceed the client-side apply size limit; one apply mode for all charts
+    retry: { limit: 5, backoff: { duration: 10s, factor: 2, maxDuration: 3m } }
