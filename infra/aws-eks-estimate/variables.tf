@@ -24,7 +24,7 @@ variable "chat_nodes" {
     max           = number
     desired       = number
   })
-  default = { instance_type = "c7i.xlarge", min = 1, max = 3, desired = 1 } # 4 vCPU, 8 GiB
+  default = { instance_type = "c7i.4xlarge", min = 1, max = 3, desired = 1 } # 4 vCPU, 8 GiB
 }
 
 variable "batch_nodes" {
