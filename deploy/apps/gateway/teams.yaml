@@ -26,7 +26,7 @@ teams:
     allowed_models: []
   - id: marketing
     name: Marketing Copy (small budget, used by `make demo-budget`)
-    monthly_token_budget: 20000
+    monthly_token_budget: 10000
     soft_limit_pct: 70
     rpm: 120
     burst: 20

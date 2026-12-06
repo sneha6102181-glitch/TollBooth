@@ -11,12 +11,19 @@ TF          := terraform -chdir=infra/kind
 LLAMA_IMAGE := ghcr.io/ggml-org/llama.cpp:server-b13004
 REGISTRY    ?= ghcr.io/sneha6102181-glitch
 GATEWAY_IMG := $(REGISTRY)/tollbooth-gateway:dev
+HELM        := helm --kube-context $(CTX)
+
+# pinned chart versions (bumped deliberately, never "latest")
+KPS_VERSION      := 94.5.0
+LOKI_VERSION     := 7.7.0
+ALLOY_VERSION    := 1.16.0
+OPENCOST_VERSION := 2.5.35
 
 export CTX
 
 ##@ Lifecycle
 .PHONY: up down
-up: check-tools models cluster images serving secrets data gateway ## Build everything from zero
+up: check-tools models cluster images secrets observability serving data gateway ## Build everything from zero
 	@echo "Tollbooth is up. Try: make smoke"
 
 down: ## Destroy the local cluster (models stay cached in .cache/)
@@ -60,6 +67,28 @@ gateway: gateway-image ## Deploy the gateway (init container seeds teams + key h
 	$(KUBECTL) -n gateway rollout restart deploy/gateway
 	$(KUBECTL) -n gateway rollout status deploy/gateway --timeout=180s
 
+.PHONY: helm-repos observability dashboards
+helm-repos:
+	@helm repo add prometheus-community https://prometheus-community.github.io/helm-charts >/dev/null
+	@helm repo add grafana https://grafana.github.io/helm-charts >/dev/null
+	@helm repo add opencost https://opencost.github.io/opencost-helm-chart >/dev/null
+	@helm repo update >/dev/null
+
+observability: helm-repos dashboards ## Prometheus, Grafana, Alertmanager, Loki, Alloy, Tempo, OpenCost + rules/dashboards
+	$(HELM) upgrade --install kps prometheus-community/kube-prometheus-stack --version $(KPS_VERSION) \
+	  -n monitoring -f deploy/platform/kube-prometheus-stack/values.yaml --wait --timeout 10m
+	$(HELM) upgrade --install loki grafana/loki --version $(LOKI_VERSION) \
+	  -n monitoring -f deploy/platform/loki/values.yaml --wait --timeout 5m
+	$(HELM) upgrade --install alloy grafana/alloy --version $(ALLOY_VERSION) \
+	  -n monitoring -f deploy/platform/alloy/values.yaml --wait --timeout 5m
+	$(HELM) upgrade --install opencost opencost/opencost --version $(OPENCOST_VERSION) \
+	  -n monitoring -f deploy/platform/opencost/values.yaml -f config/pricing.yaml --wait --timeout 5m
+	$(KUBECTL) apply -k deploy/platform/tempo
+	$(KUBECTL) apply -k deploy/platform/observability
+
+dashboards: ## Regenerate Grafana dashboard JSON from tools/dashboards.py
+	@python tools/dashboards.py deploy/platform/observability/dashboards
+
 ##@ Test
 .PHONY: test test-race
 test: ## Gateway unit tests
@@ -74,6 +103,17 @@ test-race: ## Gateway tests with -race in a Linux container (race detector needs
 smoke: ## End-to-end checks: model pools + gateway
 	@./scripts/smoke-serving.sh
 	@./scripts/smoke-gateway.sh
+
+##@ Demos & reports
+.PHONY: demo-budget traffic report
+demo-budget: ## A team blows its budget: warnings -> 429s -> alerts -> dashboard
+	@./scripts/demo-budget.sh
+
+traffic: ## 3 minutes of mixed multi-team traffic (feeds the dashboards)
+	@./scripts/traffic.sh 180
+
+report: ## Write the cost report for the last WINDOW (default 7d) to reports/
+	@python tools/cost_report.py --window $${WINDOW:-7d}
 
 status: ## Pods, resource usage
 	@$(KUBECTL) get pods -A -o wide | grep -v kube-system || true
