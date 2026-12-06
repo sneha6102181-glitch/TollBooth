@@ -300,7 +300,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "sum_over_time(tollbooth:team_cost_per_hour:usd[$__range]) * 30 / 3600",
+          "expr": "sum_over_time((tollbooth:team_cost_per_hour:usd == tollbooth:team_cost_per_hour:usd)[$__range:30s]) * 30 / 3600",
           "legendFormat": "{{team}}",
           "refId": "A"
         }

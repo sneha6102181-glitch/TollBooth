@@ -44,8 +44,12 @@ class Prom:
 
 
 def integrate(series: str, window: str) -> str:
-    """USD/hour recording rule -> USD spent over the window (sum of samples x interval)."""
-    return f"sum_over_time({series}[{window}]) * {RULE_INTERVAL_S} / 3600"
+    """USD/hour recording rule -> USD spent over the window (sum of samples x interval).
+
+    `x == x` drops NaN samples (NaN != NaN): a single NaN, e.g. from a scrape gap,
+    would otherwise turn the whole window's sum into NaN.
+    """
+    return f"sum_over_time(({series} == {series})[{window}:{RULE_INTERVAL_S}s]) * {RULE_INTERVAL_S} / 3600"
 
 
 def usd(v: float | None, digits: int = 4) -> str:
@@ -61,10 +65,10 @@ def pct(v: float | None) -> str:
 
 
 def window_hours(window: str) -> float:
-    m = re.fullmatch(r"(\d+)([hdw])", window)
+    m = re.fullmatch(r"(\d+)([mhdw])", window)
     if not m:
-        raise SystemExit("--window must look like 24h, 7d or 2w")
-    return int(m[1]) * {"h": 1, "d": 24, "w": 168}[m[2]]
+        raise SystemExit("--window must look like 30m, 24h, 7d or 2w")
+    return int(m[1]) * {"m": 1 / 60, "h": 1, "d": 24, "w": 168}[m[2]]
 
 
 def build(p: Prom, window: str) -> str:
@@ -77,8 +81,10 @@ def build(p: Prom, window: str) -> str:
 
     tokens = p.by(f"sum by (team) (increase(tollbooth_tokens_total[{window}]))", "team")
     requests = p.by(f"sum by (team) (increase(tollbooth_requests_total[{window}]))", "team")
-    hits = p.by(f"sum by (team) (increase(tollbooth_requests_total{{cache=\"HIT\"}}[{window}]))", "team")
-    cacheable = p.by(f"sum by (team) (increase(tollbooth_requests_total{{cache=~\"HIT|MISS\"}}[{window}]))", "team")
+    # one expression, so numerator and denominator come from the same evaluation instant
+    # (two separate queries a moment apart produced a 101% hit rate)
+    hit_rate = p.by(f"sum by (team) (increase(tollbooth_requests_total{{cache=\"HIT\"}}[{window}]))"
+                    f" / sum by (team) (increase(tollbooth_requests_total{{cache=~\"HIT|MISS\"}}[{window}]))", "team")
     refused_budget = p.by(f"sum by (team) (increase(tollbooth_rejections_total{{reason=\"budget_exceeded\"}}[{window}]))", "team")
     refused_rate = p.by(f"sum by (team) (increase(tollbooth_rejections_total{{reason=\"rate_limit_exceeded\"}}[{window}]))", "team")
     team_cost = p.by(f"sum by (team) ({integrate('tollbooth:team_cost_per_hour:usd', window)})", "team")
@@ -108,7 +114,7 @@ def build(p: Prom, window: str) -> str:
     L: list[str] = []
     L += [f"# Tollbooth cost report: last {window}", "",
           f"Generated {now:%Y-%m-%d %H:%M} UTC from Prometheus. Data covers **{covered_h:.1f} h** of the "
-          f"{hours:.0f} h window{' (the cluster is younger than the window)' if covered_h < hours * 0.95 else ''}. "
+          f"{hours:.1f} h window{' (gaps: cluster younger than the window, or restarts)' if covered_h < hours * 0.95 else ''}. "
           "Prices: `config/pricing.yaml` (simulated on-demand rates). Method: [ADR-0006](../docs/adr/0006-cost-model.md).", ""]
     L += ["## Summary", "",
           "| | |", "|---|---|",
@@ -124,8 +130,10 @@ def build(p: Prom, window: str) -> str:
           "|---|---:|---:|---:|---:|---:|---:|---:|---:|"]
     for t in teams:
         # hit rate among cacheable requests (temperature=0, non-streaming), same as the dashboard
-        L.append(f"| {t} | {num(requests.get(t))} | {num(tokens.get(t))} | "
-                 f"{pct(hits.get(t, 0) / cacheable[t]) if cacheable.get(t) else 'n/a'} | {usd(team_cost.get(t))} | "
+        # a team that only got cache hits in the window has no token series: that's 0 tokens, not unknown
+        tk = tokens.get(t, 0.0 if requests.get(t) else None)
+        L.append(f"| {t} | {num(requests.get(t))} | {num(tk)} | "
+                 f"{pct(hit_rate.get(t))} | {usd(team_cost.get(t, 0.0 if requests.get(t) else None))} | "
                  f"{usd(savings.get(t))} | {pct(budget.get(t))} | {num(refused_budget.get(t, 0))} | {num(refused_rate.get(t, 0))} |")
     L += ["", "Showback = each team's share of tokens x the *busy* cost of the pool it used. "
           "Idle capacity is not charged to teams; it is the platform's line item below.", ""]

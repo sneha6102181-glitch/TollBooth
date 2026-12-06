@@ -228,7 +228,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "sum(sum_over_time(tollbooth:team_cache_savings_per_hour:usd[$__range])) * 30 / 3600",
+          "expr": "sum(sum_over_time((tollbooth:team_cache_savings_per_hour:usd == tollbooth:team_cache_savings_per_hour:usd)[$__range:30s])) * 30 / 3600",
           "legendFormat": "__auto",
           "refId": "A"
         }

@@ -104,7 +104,7 @@ unit = dashboard("tollbooth-unit-economics", "Tollbooth / Unit economics", desc=
            unit="currencyUSD", decimals=5, desc="Busy share of pool cost / billable tokens."),
      panel("stat", "Cache hit rate", "sum(rate(tollbooth_requests_total{cache=\"HIT\"}[$__rate_interval])) / sum(rate(tollbooth_requests_total{cache=~\"HIT|MISS\"}[$__rate_interval]))",
            w=4, h=5, unit="percentunit", decimals=1, desc="Among cacheable (temperature=0, non-streaming) requests."),
-     panel("stat", "Cache savings (range)", "sum(sum_over_time(tollbooth:team_cache_savings_per_hour:usd[$__range])) * 30 / 3600",
+     panel("stat", "Cache savings (range)", "sum(sum_over_time((tollbooth:team_cache_savings_per_hour:usd == tollbooth:team_cache_savings_per_hour:usd)[$__range:30s])) * 30 / 3600",
            w=5, h=5, unit="currencyUSD", decimals=4, desc="Avoided tokens x compute $/1K, integrated over the dashboard range (rules evaluate every 30s)."),
      panel("stat", "LLM serving $ / hour", "sum(tollbooth:pool_cost_per_hour:usd)", w=5, h=5, unit="currencyUSD", decimals=3)],
     [panel("timeseries", "$ per 1K tokens by pool", [
@@ -142,7 +142,7 @@ team = dashboard("tollbooth-team-spend", "Tollbooth / Team spend vs budget", des
            w=12, h=9)],
     [panel("timeseries", "Team cost $ / hour (showback)", [("tollbooth:team_cost_per_hour:usd", "{{team}}")], w=12, unit="currencyUSD",
            decimals=4, stack=True),
-     panel("stat", "Team spend over range", [("sum_over_time(tollbooth:team_cost_per_hour:usd[$__range]) * 30 / 3600", "{{team}}")],
+     panel("stat", "Team spend over range", [("sum_over_time((tollbooth:team_cost_per_hour:usd == tollbooth:team_cost_per_hour:usd)[$__range:30s]) * 30 / 3600", "{{team}}")],
            w=12, unit="currencyUSD", decimals=4, desc="Integrated showback cost over the dashboard time range.")],
     [panel("timeseries", "Billable tokens / s by team", [("sum by (team) (rate(tollbooth_tokens_total[$__rate_interval]))", "{{team}}")],
            w=8, stack=True),

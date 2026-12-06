@@ -47,7 +47,7 @@ spec:
         - record: tollbooth:cluster_unallocated_cost_per_hour:usd
           expr: |
             clamp_min(
-              tollbooth:cluster_cost_per_hour:usd - scalar(sum(tollbooth:namespace_cost_per_hour:usd)),
+              tollbooth:cluster_cost_per_hour:usd - on () sum(tollbooth:namespace_cost_per_hour:usd),
               0)
 
         # pod -> pool mapping (one series per serving pod, value 1)
@@ -92,10 +92,12 @@ spec:
           expr: sum by (namespace) (container_memory_working_set_bytes{container!="", container!="POD"})
         - record: tollbooth:namespace_idle_cost_per_hour:usd
           expr: |
+            # vector matching, not scalar(): scalar() of an empty vector is NaN, and one NaN
+            # sample poisons every sum_over_time() over it (seen while OpenCost restarted)
             clamp_min(tollbooth:namespace_cpu_request:cores - tollbooth:namespace_cpu_usage:cores, 0)
-              * scalar(max(node_cpu_hourly_cost))
+              * on () group_left () max(node_cpu_hourly_cost)
             + clamp_min(tollbooth:namespace_memory_request:bytes - tollbooth:namespace_memory_usage:bytes, 0) / 1024^3
-              * scalar(max(node_ram_hourly_cost))
+              * on () group_left () max(node_ram_hourly_cost)
 
     - name: tollbooth.cost.tokens
       interval: 30s
@@ -126,7 +128,7 @@ spec:
           expr: |
             sum by (team) (
               tollbooth:team_pool_tokens:rate5m
-                / on (pool) group_left () tollbooth:pool_tokens:rate5m
+                / on (pool) group_left () (tollbooth:pool_tokens:rate5m > 0)   # > 0: avoid 0/0 = NaN
                 * on (pool) group_left () tollbooth:pool_busy_cost_per_hour:usd)
         # money the cache saved: avoided tokens valued at the last known compute cost
         - record: tollbooth:team_cache_savings_per_hour:usd
