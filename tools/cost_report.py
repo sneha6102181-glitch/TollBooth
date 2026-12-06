@@ -71,7 +71,7 @@ def window_hours(window: str) -> float:
     return int(m[1]) * {"m": 1 / 60, "h": 1, "d": 24, "w": 168}[m[2]]
 
 
-def build(p: Prom, window: str) -> str:
+def build(p: Prom, window: str, note: str = "") -> str:
     hours = window_hours(window)
     now = dt.datetime.now(dt.timezone.utc)
 
@@ -116,6 +116,8 @@ def build(p: Prom, window: str) -> str:
           f"Generated {now:%Y-%m-%d %H:%M} UTC from Prometheus. Data covers **{covered_h:.1f} h** of the "
           f"{hours:.1f} h window{' (gaps: cluster younger than the window, or restarts)' if covered_h < hours * 0.95 else ''}. "
           "Prices: `config/pricing.yaml` (simulated on-demand rates). Method: [ADR-0006](../docs/adr/0006-cost-model.md).", ""]
+    if note:
+        L += [f"> {note}", ""]
     L += ["## Summary", "",
           "| | |", "|---|---|",
           f"| LLM serving cost | {usd(total_pool)} |",
@@ -175,8 +177,9 @@ def main() -> int:
     ap.add_argument("--window", default="7d")
     ap.add_argument("--out", default="reports")
     ap.add_argument("--stdout", action="store_true", help="print instead of writing a file")
+    ap.add_argument("--note", default="", help="one line shown under the title (e.g. where the data came from)")
     a = ap.parse_args()
-    md = build(Prom(a.prom), a.window)
+    md = build(Prom(a.prom), a.window, a.note)
     if a.stdout:
         print(md)
         return 0

@@ -1,0 +1,126 @@
+# Weekly cost benchmark: build Tollbooth from main on a fresh kind cluster in CI, send a
+# fixed synthetic workload, and commit the cost report (reports/ci-benchmark-<date>.md).
+#
+# Same workload, same code path every week, so the reports can be compared with each
+# other: a change that makes $/1K tokens worse shows up as a jump between two weeks.
+# They are not comparable with laptop reports (different CPU, minutes instead of days).
+#
+# Chat traffic only: the runner has 4 vCPU and the stack requests 3.67 at rest, so the
+# batch pool (3 vCPU) can't be woken. Chat scale-out beyond one replica stays Pending.
+#
+# The cluster decrypts the SealedSecrets in git with the laptop cluster's sealing key,
+# stored as the SEALING_KEYS secret (base64 of .secrets/sealing-keys.json). It only
+# protects dev passwords of a cluster that is not reachable from the internet.
+name: weekly-report
+on:
+  schedule:
+    - cron: "17 6 * * 1"   # Mondays 06:17 UTC (off the hour: scheduled runs queue less)
+  workflow_dispatch:
+    inputs:
+      minutes:
+        description: Minutes of traffic
+        default: "20"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: weekly-report
+  cancel-in-progress: false
+
+jobs:
+  report:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      MINUTES: ${{ inputs.minutes || '20' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        with: { terraform_version: 1.17.2, terraform_wrapper: false }
+      - name: Cache pinned tools
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: bin
+          key: tools-${{ runner.os }}-${{ hashFiles('config/tools.lock', 'scripts/tools.sh') }}
+      - name: Cache model weights
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .cache/models
+          key: models-${{ hashFiles('config/models.sha256') }}
+
+      - name: Check inputs, tools, runner
+        run: |
+          [[ $MINUTES =~ ^[0-9]+$ ]] && (( MINUTES >= 5 && MINUTES <= 60 )) || { echo "::error::minutes must be 5-60"; exit 1; }
+          make tools
+          echo "$PWD/bin" >> "$GITHUB_PATH"
+          echo "runner: $(nproc) vCPU, $(free -g | awk '/Mem:/ {print $2}') GiB RAM, $(df -h --output=avail / | tail -1) disk free"
+
+      - name: Restore the Sealed Secrets key
+        env:
+          SEALING_KEYS: ${{ secrets.SEALING_KEYS }}
+        run: |
+          [[ -n $SEALING_KEYS ]] || { echo "::error::repository secret SEALING_KEYS is not set"; exit 1; }
+          umask 077; mkdir -p .secrets
+          base64 -d <<<"$SEALING_KEYS" > .secrets/sealing-keys.json
+          jq -e '.items | length > 0' .secrets/sealing-keys.json > /dev/null
+
+      # `make up` minus check-tools (it wants go/uv/k6 for laptop workflows): Terraform
+      # creates kind, Argo CD deploys main from GitHub, sync waits for all 13 apps.
+      - name: Cluster from main
+        run: |
+          start=$(date +%s)
+          make models cluster models-node images argocd sync
+          echo "cluster up in $(( $(date +%s) - start ))s" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Team API keys, read back from the decrypted Secret
+        run: |
+          umask 077
+          kubectl --context kind-tollbooth -n gateway get secret api-keys \
+            -o jsonpath='{.data.api-keys\.env}' | base64 -d > .secrets/api-keys.env
+          while IFS='=' read -r _ v; do [[ -n $v ]] && echo "::add-mask::$v"; done < .secrets/api-keys.env
+          grep -c '=' .secrets/api-keys.env
+
+      - name: Traffic (chat pool only)
+        run: BATCH=0 ./scripts/traffic.sh "$(( MINUTES * 60 ))" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Cost report
+        run: |
+          sleep 60   # let the 30 s recording rules see the last requests
+          note="CI benchmark: fresh cluster from main@${GITHUB_SHA::7} on a GitHub-hosted runner ($(nproc) vCPU), ${MINUTES} min of synthetic chat traffic (teams search + support-bot, scripts/traffic.sh BATCH=0). Compare with other CI benchmarks, not with laptop reports."
+          python tools/cost_report.py --window "$(( MINUTES + 5 ))m" --out /tmp/report --note "$note"
+          mkdir -p out && mv /tmp/report/cost-report-*.md "out/ci-benchmark-$(date -u +%F).md"
+          cat out/*.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: cost-report, path: out/ }
+
+      - name: Cluster state (on failure)
+        if: failure()
+        run: |
+          k="kubectl --context kind-tollbooth"
+          $k -n argocd get applications || true
+          $k get pods -A -o wide || true
+          $k get events -A --sort-by=.lastTimestamp | tail -40 || true
+          $k describe node | sed -n '/Allocated resources/,/Events/p' || true
+
+  # Only this small job can write to the repo; the one above ran the whole stack.
+  # (Commits made with GITHUB_TOKEN don't trigger workflows.)
+  commit:
+    needs: report
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { name: cost-report, path: reports }
+      - name: Commit the report
+        run: |
+          git add reports/
+          if git diff --cached --quiet; then echo "nothing new"; exit 0; fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -qm "Weekly cost benchmark $(date -u +%F)" -m "Generated by the weekly-report workflow, run $GITHUB_RUN_ID."
+          for _ in 1 2 3; do git push && exit 0; git pull --rebase -q; done
+          exit 1

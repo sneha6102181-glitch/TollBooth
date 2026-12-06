@@ -44,3 +44,8 @@ argocd 3.6.4 linux-arm64 argocd-linux-arm64 805dc42b103d5cd5d065d7740d106c04a0bc
 argocd 3.6.4 darwin-amd64 argocd-darwin-amd64 fb3fb88f245b08bb08881fdfe44c94baad2397a671e8812cdb9c5dea119aad2a
 argocd 3.6.4 darwin-arm64 argocd-darwin-arm64 775f85e403a5081f1b78d4e46970d40e61a5566255aba201634a1ad86ce921e0
 argocd 3.6.4 windows-amd64 argocd-windows-amd64.exe e9d7b1177aae4f15debcebaeb6b0d9f089d8cb2f70fbf3ef63260f6d48bbc30a
+kind 0.33.0 linux-amd64 kind-linux-amd64 aee6151561422756b764a4ae28e7f44cda5af5a9eead3cc9985112b1de8d8e0d
+kind 0.33.0 linux-arm64 kind-linux-arm64 20022bee6cfcd5086cb7234d218e3454e6090022f2a8f55d1fa7fcf42c3867a2
+kind 0.33.0 darwin-amd64 kind-darwin-amd64 5a99f26f57246dc9319dd294803313197a0f34d33c525b3ea8b655db5916ece0
+kind 0.33.0 darwin-arm64 kind-darwin-arm64 0c8c7dbe5e23594a198b786c4bc13dacc101fa6196b0cb0b23a1ca44e61f4b4f
+kind 0.33.0 windows-amd64 kind-windows-amd64 4b22adaa135368c5a465d56bbd8e520cbea87272a06ca00b6078e7b81515c9fc

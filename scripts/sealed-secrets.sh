@@ -8,8 +8,10 @@
 # git (encrypted for the old key) could no longer be decrypted. The controller uses keys
 # that already exist in its namespace when it starts, so `restore` puts the backed-up
 # keys there first. `backup` saves every key (the controller adds one every 30 days; old
-# ones stay valid for old SealedSecrets). .secrets/ is gitignored: the private keys never
-# leave the laptop.
+# ones stay valid for old SealedSecrets). .secrets/ is gitignored: the private keys are
+# never committed. The weekly CI cluster gets a copy from the SEALING_KEYS repository
+# secret (.github/workflows/weekly-report.yml); refresh it after the key rotates:
+#   base64 -w0 .secrets/sealing-keys.json | gh secret set SEALING_KEYS
 set -euo pipefail
 cd "$(dirname "$0")/.."
 CTX=${CTX:-kind-tollbooth}

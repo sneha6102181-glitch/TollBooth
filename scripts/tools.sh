@@ -11,15 +11,16 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-TOOLS="kubeseal cosign opa kubeconform golangci-lint syft trivy infracost argocd"
+TOOLS="kubeseal cosign opa kubeconform golangci-lint syft trivy infracost argocd kind"
 declare -A VER=(
   [kubeseal]=0.41.2 [cosign]=3.1.6 [opa]=1.23.0 [kubeconform]=0.8.0 [golangci-lint]=2.15.0
-  [syft]=1.57.2 [trivy]=0.77.0 [infracost]=0.10.54 [argocd]=3.6.4
+  [syft]=1.57.2 [trivy]=0.77.0 [infracost]=0.10.54 [argocd]=3.6.4 [kind]=0.33.0
 )
 declare -A REPO=(
   [kubeseal]=bitnami-labs/sealed-secrets [cosign]=sigstore/cosign [opa]=open-policy-agent/opa
   [kubeconform]=yannh/kubeconform [golangci-lint]=golangci/golangci-lint [syft]=anchore/syft
   [trivy]=aquasecurity/trivy [infracost]=infracost/infracost [argocd]=argoproj/argo-cd
+  [kind]=kubernetes-sigs/kind
 )
 PLATFORMS="linux-amd64 linux-arm64 darwin-amd64 darwin-arm64 windows-amd64"
 LOCK=config/tools.lock
@@ -42,6 +43,7 @@ asset() {
                    esac; echo "trivy_${v}_$p.$ext" ;;
     infracost)     echo "infracost-$os-$arch.tar.gz" ;;
     argocd)        echo "argocd-$os-$arch$([[ $os == windows ]] && echo .exe)" ;;
+    kind)          echo "kind-$os-$arch" ;;
   esac
 }
 
@@ -57,6 +59,7 @@ checksums() {
     syft)          echo "syft_${v}_checksums.txt" ;;
     trivy)         echo "trivy_${v}_checksums.txt" ;;
     argocd)        echo "cli_checksums.txt" ;;
+    kind)          echo "$a.sha256sum" ;;
   esac
 }
 

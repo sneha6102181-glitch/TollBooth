@@ -57,8 +57,11 @@ can decrypt them.
   decrypt what is in git. `scripts/sealed-secrets.sh restore` puts the backed-up keys into
   the namespace before Argo CD installs the controller (the controller uses existing keys
   on start); `backup` saves them after sync. Verified: after a full rebuild all 5
-  SealedSecrets decrypted. The backup is in `.secrets/`, so the private key never leaves
-  the laptop.
+  SealedSecrets decrypted. The backup is in `.secrets/` (gitignored), never in git. One
+  copy leaves the laptop on purpose: the `SEALING_KEYS` repository secret, so the weekly
+  CI cluster can decrypt the same files. That was a deliberate trade: the key protects
+  only dev passwords of a cluster nobody can reach from the internet. With production
+  secrets, CI would get its own key and its own sealed files instead.
 - **No pointless diffs.** Sealing is randomized: re-sealing an unchanged value produces a
   new file. `secrets.sh` decrypts the existing file with the local key and re-seals only
   when the value changed. Verified: a second run left all five files byte-identical.

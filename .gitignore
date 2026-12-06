@@ -7,7 +7,7 @@ bin/
 *.tfstate
 *.tfstate.*
 *.tfplan
-# secrets never leave the laptop
+# secrets are never committed (the sealing key also lives in the SEALING_KEYS repo secret)
 .secrets/
 *.key
 # python / go

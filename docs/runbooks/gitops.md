@@ -48,7 +48,11 @@ pods wait in `CreateContainerConfigError`.
    - The backup is lost → the old secrets cannot be recovered. Re-seal with the new key:
      `make secrets`, commit and push the changed `sealed-*.yaml` files. (Dev secrets: the
      values in `.secrets/` are reused; only the encryption changes.)
-3. Never commit the key or anything from `.secrets/`.
+3. Only in the **weekly-report** CI run: the `SEALING_KEYS` repository secret is older than
+   the laptop's key backup. The controller adds a key every 30 days and `make secrets`
+   seals with the newest one. Refresh the secret:
+   `base64 -w0 .secrets/sealing-keys.json | gh secret set SEALING_KEYS`
+4. Never commit the key or anything from `.secrets/`.
 
 ## Roll back a bad gateway deploy
 ```bash

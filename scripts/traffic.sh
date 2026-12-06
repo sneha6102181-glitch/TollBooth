@@ -26,6 +26,10 @@ support() { while (( $(date +%s) < end )); do
 analytics() { while (( $(date +%s) < end )); do
   call analytics qwen2.5-1.5b-instruct 0.2 128 "Summarise in three bullets: weekly active users rose 4%, churn fell 0.5 points, support tickets rose 12% after the pricing change."; sleep 8; done; }
 
-search > .cache/traffic-search.log & support > .cache/traffic-support.log & analytics > .cache/traffic-analytics.log &
+# BATCH=0 leaves out the analytics team: the weekly CI run has 4 vCPU, too few to wake
+# the batch pool (3 vCPU request) next to everything else.
+teams="search support"; [[ ${BATCH:-1} == 0 ]] || teams+=" analytics"
+mkdir -p .cache
+for f in $teams; do "$f" > ".cache/traffic-$f.log" & done
 wait
-for f in search support analytics; do echo "$f: $(sort .cache/traffic-$f.log | uniq -c | tr '\n' ' ')"; done
+for f in $teams; do echo "$f: $(sort ".cache/traffic-$f.log" | uniq -c | tr '\n' ' ')"; done
