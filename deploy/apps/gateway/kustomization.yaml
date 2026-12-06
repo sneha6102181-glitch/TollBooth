@@ -4,6 +4,7 @@ namespace: gateway
 resources:
   - namespace.yaml
   - deployment.yaml
+  - servicemonitor.yaml   # scraped by Prometheus (CRD from kube-prometheus-stack)
 # Content-hashed name: editing teams.yaml changes the pod template, which
 # triggers a rollout, which re-runs the seed init container. No manual step.
 configMapGenerator:

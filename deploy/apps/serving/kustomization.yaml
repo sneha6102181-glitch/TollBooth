@@ -6,3 +6,4 @@ resources:
   - models-volume.yaml
   - pools/chat
   - pools/batch
+  - podmonitor.yaml   # scraped by Prometheus (CRD from kube-prometheus-stack)

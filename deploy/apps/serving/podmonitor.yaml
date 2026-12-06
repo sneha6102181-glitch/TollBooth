@@ -14,15 +14,3 @@ spec:
       relabelings:
         - sourceLabels: [__meta_kubernetes_pod_label_tollbooth_dev_pool]
           targetLabel: pool
----
-apiVersion: monitoring.coreos.com/v1
-kind: ServiceMonitor
-metadata:
-  name: gateway
-  namespace: gateway
-spec:
-  selector:
-    matchLabels: { tollbooth.dev/metrics: "true" }
-  endpoints:
-    - port: metrics
-      interval: 15s
