@@ -11,10 +11,13 @@ Workflow: `.github/workflows/infracost.yml`. Design: [ADR-0008](../adr/0008-cost
 ## Reproduce locally
 ```bash
 make tools
+export INFRACOST_ENABLE_CLOUD=false                                    # as in CI: nothing uploaded
 git show origin/main:config/cost-policy.yaml > /tmp/base-policy.yaml   # CI uses the base branch's limits
 git worktree add /tmp/base origin/main
-bin/infracost breakdown --path /tmp/base/infra/aws-eks-estimate --format json --out-file /tmp/base.json
-bin/infracost diff --path infra/aws-eks-estimate --compare-to /tmp/base.json --format json --out-file /tmp/diff.json
+bin/infracost breakdown --path /tmp/base/infra/aws-eks-estimate --project-name aws-eks-estimate \
+  --format json --out-file /tmp/base.json
+bin/infracost diff --path infra/aws-eks-estimate --project-name aws-eks-estimate \
+  --compare-to /tmp/base.json --format json --out-file /tmp/diff.json
 bin/opa eval -d policies/infracost.rego -d /tmp/base-policy.yaml -i /tmp/diff.json 'data.infracost.deny' --format pretty
 git worktree remove /tmp/base
 ```
