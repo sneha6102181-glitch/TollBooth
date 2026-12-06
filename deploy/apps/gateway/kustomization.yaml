@@ -18,4 +18,4 @@ configMapGenerator:
 # rolls it out. To run a local build instead: make gateway-dev.
 images:
   - name: ghcr.io/sneha6102181-glitch/tollbooth-gateway
-    digest: sha256:997bc6baaf719865d30440d90bdf7b2b6352fb5c3bd4f304e6f7eb53c6fa7c7e
+    digest: sha256:9bc97803e65f843549124563a930a8447f141e381d24032cbadd7615f158e295
