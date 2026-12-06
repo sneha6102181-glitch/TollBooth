@@ -134,10 +134,13 @@ test-race: ## Gateway tests with -race in a Linux container (race detector needs
 	  -e GOFLAGS=-buildvcs=false golang:1.27 go test -race -count=1 ./...
 
 ##@ Verify
-.PHONY: smoke status
+.PHONY: smoke status netpol-check
 smoke: ## End-to-end checks: model pools + gateway
 	@./scripts/smoke-serving.sh
 	@./scripts/smoke-gateway.sh
+
+netpol-check: ## Probe NetworkPolicies from inside the pods: allowed flows open, the rest blocked
+	@./scripts/check-netpol.sh
 
 ##@ Demos & reports
 .PHONY: demo-budget demo-scale load-test traffic report

@@ -1,0 +1,44 @@
+# Network policy for Postgres and Valkey: only the gateway may connect, nothing goes out.
+#
+#   gateway (incl. its seed init container) -> postgres :5432, valkey :6379
+#
+# Scripts that inspect the data (smoke, demo-budget) use kubectl exec, which does not
+# cross the pod network. Neither server needs egress, so a compromised database pod
+# cannot exfiltrate over the network.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny
+spec:
+  podSelector: {}
+  policyTypes: [Ingress, Egress]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: postgres
+spec:
+  podSelector:
+    matchLabels: { app.kubernetes.io/name: postgres }
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: gateway } }
+          podSelector: { matchLabels: { app.kubernetes.io/name: gateway } }
+      ports:
+        - { port: 5432, protocol: TCP }
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: valkey
+spec:
+  podSelector:
+    matchLabels: { app.kubernetes.io/name: valkey }
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: gateway } }
+          podSelector: { matchLabels: { app.kubernetes.io/name: gateway } }
+      ports:
+        - { port: 6379, protocol: TCP }

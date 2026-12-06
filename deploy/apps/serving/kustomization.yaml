@@ -8,4 +8,5 @@ resources:
   - pools/batch
   - autoscaling.yaml      # KEDA ScaledObjects (CRDs from the keda chart)
   - gateway-access.yaml   # RBAC: gateway reads EndpointSlices here
+  - networkpolicy.yaml   # default deny; gateway + Prometheus in, nothing out
   - podmonitor.yaml   # scraped by Prometheus (CRD from kube-prometheus-stack)

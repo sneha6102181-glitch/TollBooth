@@ -1,0 +1,36 @@
+# Network policy for the model pools: deny everything, then allow the two real flows.
+# Enforced by kindnet (verified: a deny-all policy blocks pod-to-pod traffic on this cluster).
+#
+#   gateway    -> llama-server :http   inference requests (the gateway dials pod IPs directly)
+#   Prometheus -> llama-server :http   /metrics scrape (PodMonitor)
+#
+# No egress at all: llama-server reads its model from a local volume and needs nothing
+# else, so a compromised model server cannot reach the database, the API server or the
+# internet. kubectl port-forward (smoke-serving) is not affected: it enters the pod
+# through the kubelet, not the pod network.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny
+  namespace: serving
+spec:
+  podSelector: {}
+  policyTypes: [Ingress, Egress]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: llama-server
+  namespace: serving
+spec:
+  podSelector:
+    matchLabels: { app.kubernetes.io/name: llama-server }
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: gateway } }
+          podSelector: { matchLabels: { app.kubernetes.io/name: gateway } }
+        - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: monitoring } }
+          podSelector: { matchLabels: { app.kubernetes.io/name: prometheus } }
+      ports:
+        - { port: http, protocol: TCP }

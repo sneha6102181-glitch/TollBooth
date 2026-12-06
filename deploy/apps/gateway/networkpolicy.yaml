@@ -1,0 +1,69 @@
+# Network policy for the gateway: deny everything, then allow exactly what it uses.
+#
+# In:   clients          -> :8080 (the public API, via NodePort; any source)
+#       Prometheus       -> :9090 /metrics
+# Out:  CoreDNS          :53      service names
+#       Postgres         :5432    teams, keys, usage ledger (also the seed init container)
+#       Valkey           :6379    rate limits, budgets, cache
+#       llama-server     :8080    inference (pod IPs, from EndpointSlice discovery)
+#       Tempo            :4318    traces (OTLP/HTTP)
+#       Kubernetes API   :6443    watch EndpointSlices in serving
+#
+# The API server runs on the node, outside the pod network, so it can't be picked with a
+# pod selector; the rule allows TCP 6443 to any address. The gateway connects to the
+# Service VIP 10.96.0.1:443, which is translated to the node's :6443 before the policy is
+# evaluated, so the 6443 rule covers it and port 443 elsewhere stays closed.
+# `make netpol-check` probes all of this from inside the pods.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny
+spec:
+  podSelector: {}
+  policyTypes: [Ingress, Egress]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: gateway
+spec:
+  podSelector:
+    matchLabels: { app.kubernetes.io/name: gateway }
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - ports:
+        - { port: 8080, protocol: TCP }
+    - from:
+        - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: monitoring } }
+          podSelector: { matchLabels: { app.kubernetes.io/name: prometheus } }
+      ports:
+        - { port: 9090, protocol: TCP }
+  egress:
+    - to:
+        - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: kube-system } }
+          podSelector: { matchLabels: { k8s-app: kube-dns } }
+      ports:
+        - { port: 53, protocol: UDP }
+        - { port: 53, protocol: TCP }
+    - to:
+        - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: data } }
+          podSelector: { matchLabels: { app.kubernetes.io/name: postgres } }
+      ports:
+        - { port: 5432, protocol: TCP }
+    - to:
+        - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: data } }
+          podSelector: { matchLabels: { app.kubernetes.io/name: valkey } }
+      ports:
+        - { port: 6379, protocol: TCP }
+    - to:
+        - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: serving } }
+          podSelector: { matchLabels: { app.kubernetes.io/name: llama-server } }
+      ports:
+        - { port: 8080, protocol: TCP }
+    - to:
+        - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: monitoring } }
+          podSelector: { matchLabels: { app.kubernetes.io/name: tempo } }
+      ports:
+        - { port: 4318, protocol: TCP }
+    - ports:
+        - { port: 6443, protocol: TCP }

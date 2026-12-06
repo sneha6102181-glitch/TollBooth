@@ -5,3 +5,4 @@ resources:
   - namespace.yaml
   - postgres.yaml
   - valkey.yaml
+  - networkpolicy.yaml   # default deny; only the gateway in, nothing out
