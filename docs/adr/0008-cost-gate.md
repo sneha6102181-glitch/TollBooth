@@ -67,6 +67,25 @@ the budget change has to be merged first, on its own, where a reviewer sees it.
 
 PRs from forks get no secrets, so the job only runs for branches in this repository.
 
+**Limit:** the workflow file itself comes from the PR (that is how `pull_request` works),
+so a PR could edit `.github/workflows/infracost.yml` to skip the check. In a team repo that
+is closed by CODEOWNERS on `.github/`, `policies/` and `config/` plus branch protection
+requiring their review. In this one-person repo nobody else can review, so that part is
+not enforced.
+
+### 4b. Our policy, not Infracost Cloud's
+The first real PR run failed for the wrong reason. `infracost comment` uploaded the
+estimate to Infracost Cloud, which ran its own default policies (a tag policy, "consider
+gp3 instead of gp2") and failed the step, so the OPA step never ran. The job now sets
+`INFRACOST_ENABLE_CLOUD=false`: estimates stay in CI, and the only verdict is the policy
+in this repo, which is code-reviewed and unit-tested. The comment is posted after the
+policy, pass or fail. (The gp2 finding is real: EKS managed node groups default to gp2
+root volumes. $6/month here; a launch template would switch them to gp3.)
+
+The same run showed base and PR as two projects (-$458 and +$849), because Infracost names
+a project after its path and the two checkouts live in different directories. Both runs
+now pass `--project-name aws-eks-estimate`, so the diff is one project changing by +$391.
+
 ## Consequences
 - A deliberate cost increase needs two reviewed PRs (raise the budget, then make the
   change). That friction is the point: someone signs off on the money.

@@ -28,6 +28,11 @@ jobs:
     runs-on: ubuntu-24.04
     env:
       INFRACOST_API_KEY: ${{ secrets.INFRACOST_API_KEY }}
+      # Keep estimates out of Infracost Cloud. With it on, `infracost comment` uploads the
+      # estimate, runs the cloud's own default policies and fails the step on those, so the
+      # OPA policy below (the one in this repo, under review) never got to run.
+      INFRACOST_ENABLE_CLOUD: "false"
+      INFRACOST_SKIP_UPDATE_CHECK: "true"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { persist-credentials: false, path: pr }
@@ -41,28 +46,35 @@ jobs:
       # tools from the base branch too: the PR's tools.lock is not trusted yet
       - run: make -C base tools
 
+      # Both runs get the same project name: base and PR are checked out in different
+      # directories, and with names derived from the path Infracost reported them as two
+      # projects (-$458 and +$849) instead of one project changing by +$391.
       - name: Price base and PR
+        id: price
         working-directory: pr
         run: |
           ../base/bin/infracost breakdown --path ../base/infra/aws-eks-estimate \
-            --format json --out-file /tmp/base.json
+            --project-name aws-eks-estimate --format json --out-file /tmp/base.json
           ../base/bin/infracost diff --path infra/aws-eks-estimate \
-            --compare-to /tmp/base.json --format json --out-file /tmp/diff.json
-          ../base/bin/infracost diff --path infra/aws-eks-estimate \
-            --compare-to /tmp/base.json --format diff | tee -a "$GITHUB_STEP_SUMMARY"
-
-      - name: Comment on the pull request
-        env:
-          GH_TOKEN: ${{ github.token }}
-          PR: ${{ github.event.pull_request.number }}
-        run: |
-          base/bin/infracost comment github --path /tmp/diff.json --repo "$GITHUB_REPOSITORY" \
-            --pull-request "$PR" --github-token "$GH_TOKEN" --behavior update
+            --project-name aws-eks-estimate --compare-to /tmp/base.json --format json --out-file /tmp/diff.json
+          { echo '```'; ../base/bin/infracost output --path /tmp/diff.json --format diff --no-color; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Cost policy (OPA, from the base branch)
         working-directory: base
         run: |
           bin/opa eval -d policies/infracost.rego -d config/cost-policy.yaml -i /tmp/diff.json \
             'data.infracost.summary' --format raw | tee -a "$GITHUB_STEP_SUMMARY"
+          bin/opa eval -d policies/infracost.rego -d config/cost-policy.yaml -i /tmp/diff.json \
+            'data.infracost.deny' --format raw | jq -r '.[] | "- DENY: " + .' | tee -a "$GITHUB_STEP_SUMMARY"
           bin/opa eval --fail-defined -d policies/infracost.rego -d config/cost-policy.yaml \
             -i /tmp/diff.json 'data.infracost.deny[msg]' --format pretty
+
+      # Posted whether the policy passed or failed: the reviewer needs the numbers either way.
+      - name: Comment on the pull request
+        if: ${{ !cancelled() && steps.price.outcome == 'success' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          base/bin/infracost comment github --path /tmp/diff.json --repo "$GITHUB_REPOSITORY" \
+            --pull-request "$PR" --github-token "$GH_TOKEN" --behavior update
