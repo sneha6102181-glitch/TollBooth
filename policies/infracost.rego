@@ -25,6 +25,14 @@ signed_usd(x) := concat("", ["+", usd(x)]) if x >= 0
 
 else := concat("", ["-", usd(abs(x))])
 
+# Infracost exits 0 when it cannot parse or price a project, and reports $0 for it: a PR
+# that breaks the Terraform would otherwise pass as a big cost decrease. Fail closed.
+deny contains msg if {
+	some project in input.projects
+	some err in project.metadata.errors
+	msg := sprintf("infracost could not price %s: %s", [project.name, err.message])
+}
+
 deny contains msg if {
 	total > cost_policy.monthly_budget_usd
 	msg := sprintf(

@@ -4,7 +4,13 @@
 #
 # CI reads this file (and the policy) from the base branch, so a pull request cannot
 # loosen the gate it is being checked against.
+#
+# Set from real Infracost runs (us-east-1 on-demand list prices, 2026-12-06):
+#   current estimate                          $458.10/month
+#   one more chat node (desired 1 -> 2)       +$132.31 (+28.9%)  -> $590.40   passes
+#   chat nodes c7i.xlarge -> c7i.4xlarge      +$390.92 (+85.3%)  -> $849.01   fails all three
+# One extra replica's node is a routine change; anything bigger needs a reviewed budget PR.
 cost_policy:
-  monthly_budget_usd: 900   # the whole estimate
-  max_increase_usd: 150     # what one change may add per month
-  max_increase_pct: 25      # ... or as a share of the current estimate
+  monthly_budget_usd: 600   # the whole estimate: ~30% headroom over today
+  max_increase_usd: 150     # what one change may add per month (one chat node fits)
+  max_increase_pct: 30      # ... or as a share of the current estimate

@@ -1,7 +1,7 @@
 # ADR-0008: Gate infrastructure pull requests on their cost (Infracost + OPA)
 
-Status: accepted (phase 5). The thresholds in `config/cost-policy.yaml` are placeholders
-until the first real Infracost run of the estimate; this ADR will record that number.
+Status: accepted (phase 5). Prices are Infracost's us-east-1 on-demand list prices,
+measured 2026-12-06.
 
 ## Context
 Phases 3 and 4 measure what the platform costs after the fact (OpenCost, the weekly
@@ -35,12 +35,30 @@ summary and posts (or updates) one PR comment.
 - or more than `max_increase_pct` of the current estimate.
 
 Thresholds live in `config/cost-policy.yaml`, so changing a budget does not mean editing
-Rego. The policy has 8 unit tests (`opa test`), run by `make lint` locally and in CI.
+Rego. The policy has 9 unit tests (`opa test`), run by `make lint` locally and in CI.
 - **OPA over Infracost's own guardrails/policies:** those live in Infracost Cloud, the
   hosted service, so the rules would sit outside the repo and outside code review. OPA is
   open source, unit-tested in CI, and the same engine used for admission policies.
 - **Absolute and relative limits:** a fixed dollar limit alone lets small estimates grow
   fast in percent; a percentage alone lets large ones grow by a lot of dollars.
+- **Fail closed on Infracost errors.** Infracost exits 0 when it can't parse or price a
+  project and reports $0 for it. Found while testing: a run that couldn't read a var file
+  gave `0 -> 0` and the policy passed it. A PR that broke the Terraform would have passed
+  as a cost decrease. The policy now denies any run with project errors (9th unit test).
+
+### 5. Limits set from measured diffs
+| Change | Monthly | Policy |
+|---|---|---|
+| current estimate | $458.10 | |
+| one more chat node (desired 1 → 2) | +$132.31 (+28.9%) → $590.40 | passes |
+| chat nodes c7i.xlarge → c7i.4xlarge | +$390.92 (+85.3%) → $849.01 | fails all three limits |
+
+Limits: total $600 (~30% headroom), $150 and 30% per change. The first guesses
+($900 / $150 / 25%) were wrong both ways: 25% blocked adding one node, a routine change,
+and $900 let the oversized pool through on the total. Of the $458.10: two system nodes
+$151, one chat node $132, the EKS control plane $73, NAT $33, RDS $26, ElastiCache $19,
+NLB $16, volumes $8. The batch node group is $0 at rest (scaled to zero). Usage-based
+charges (NAT data, load balancer capacity units, backups) are not included.
 
 ### 4. A PR cannot loosen its own gate
 The policy, the thresholds and the tools are checked out from the **base** branch. A PR

@@ -55,6 +55,20 @@ test_new_estimate_counts_as_all_new_cost if {
 	contains(m, "adds $400/month")
 }
 
+test_infracost_error_denied if {
+	# shape of a real run that could not read a var file: exit 0, $0, an error per project
+	d := infracost.deny with input as {
+		"pastTotalMonthlyCost": "0", "totalMonthlyCost": "0",
+		"projects": [{"name": "infra/aws-eks-estimate", "metadata": {"errors": [
+			{"code": 102, "message": "could not stat provided var file", "isError": true},
+		]}}],
+	}
+		with data.cost_policy as policy
+	count(d) == 1
+	some m in d
+	contains(m, "could not price infra/aws-eks-estimate")
+}
+
 test_summary_line if {
 	infracost.summary == "$600/month -> $640/month (+$40)" with input as diff("600", "640")
 		with data.cost_policy as policy
