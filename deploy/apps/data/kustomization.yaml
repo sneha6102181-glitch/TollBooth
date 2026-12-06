@@ -5,4 +5,6 @@ resources:
   - namespace.yaml
   - postgres.yaml
   - valkey.yaml
+  - sealed-postgres-credentials.yaml   # make secrets
+  - sealed-valkey-credentials.yaml
   - networkpolicy.yaml   # default deny; only the gateway in, nothing out

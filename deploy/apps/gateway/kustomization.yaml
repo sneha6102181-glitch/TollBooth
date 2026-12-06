@@ -4,6 +4,8 @@ namespace: gateway
 resources:
   - namespace.yaml
   - deployment.yaml
+  - sealed-gateway-backends.yaml   # make secrets
+  - sealed-api-keys.yaml
   - networkpolicy.yaml   # default deny; explicit in/out flows
   - servicemonitor.yaml   # scraped by Prometheus (CRD from kube-prometheus-stack)
 # Content-hashed name: editing teams.yaml changes the pod template, which

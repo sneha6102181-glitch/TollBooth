@@ -19,19 +19,21 @@ LOKI_VERSION     := 7.7.0
 ALLOY_VERSION    := 1.16.0
 OPENCOST_VERSION := 2.5.35
 KEDA_VERSION     := 2.21.1
+# sealed-secrets: chart version; it ships controller 0.41.2, the same as the pinned kubeseal
+SEALED_SECRETS_VERSION := 2.22.0
 
 export CTX
 
 ##@ Lifecycle
 .PHONY: up down
-up: check-tools models cluster models-node images secrets observability keda serving data gateway ## Build everything from zero
+up: check-tools models cluster models-node images sealed-secrets secrets observability keda serving data gateway ## Build everything from zero
 	@echo "Tollbooth is up. Try: make smoke"
 
 down: ## Destroy the local cluster (models stay cached in .cache/)
 	$(TF) destroy -auto-approve -input=false
 
 ##@ Building blocks
-.PHONY: check-tools models cluster models-node images serving secrets data gateway-image gateway
+.PHONY: check-tools models cluster models-node images serving sealed-secrets secrets data gateway-image gateway
 check-tools: ## Verify prerequisites and Docker memory
 	@./scripts/check-tools.sh
 
@@ -53,7 +55,10 @@ serving: ## Deploy the llama.cpp model pools
 	$(KUBECTL) -n serving rollout status deploy/llm-chat --timeout=180s
 	$(KUBECTL) -n serving rollout status deploy/llm-batch --timeout=180s
 
-secrets: ## Generate local dev secrets (.secrets/) and apply them
+sealed-secrets: helm-repos tools ## Sealed Secrets controller; sealing key restored from / backed up to .secrets/
+	@CTX=$(CTX) SEALED_SECRETS_VERSION=$(SEALED_SECRETS_VERSION) ./scripts/sealed-secrets.sh
+
+secrets: tools ## Generate dev secrets in .secrets/, seal changed ones into git, apply
 	@CTX=$(CTX) ./scripts/secrets.sh
 
 data: ## Deploy Postgres + Valkey
@@ -85,6 +90,7 @@ helm-repos:
 	@helm repo add grafana https://grafana.github.io/helm-charts >/dev/null
 	@helm repo add opencost https://opencost.github.io/opencost-helm-chart >/dev/null
 	@helm repo add kedacore https://kedacore.github.io/charts >/dev/null
+	@helm repo add sealed-secrets https://bitnami.github.io/sealed-secrets >/dev/null
 	@helm repo update >/dev/null
 
 observability: helm-repos dashboards ## Prometheus, Grafana, Alertmanager, Loki, Alloy, Tempo, OpenCost + rules/dashboards

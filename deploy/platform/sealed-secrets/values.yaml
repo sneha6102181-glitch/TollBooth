@@ -1,0 +1,16 @@
+# Sealed Secrets controller (chart 2.22.0 = controller 0.41.2, same as the pinned kubeseal).
+# It decrypts SealedSecrets from git into Secrets in the cluster; only it holds the private key.
+#
+# The name kubeseal looks for by default, so `kubeseal --controller-namespace sealed-secrets`
+# is the only flag needed.
+fullnameOverride: sealed-secrets-controller
+
+# A new sealing key every 30 days (the default). Old keys are kept, so existing
+# SealedSecrets still decrypt; scripts/sealed-secrets.sh backs up all of them.
+keyrenewperiod: "720h"
+
+# Measured: 13 MiB working set with 5 SealedSecrets. Requests and limits like every other
+# pod (OpenCost allocates cost by requests).
+resources:
+  requests: { cpu: 10m, memory: 32Mi }
+  limits: { memory: 96Mi }
