@@ -48,6 +48,25 @@ func TestGCRABurstThenThrottleThenRecover(t *testing.T) {
 	}
 }
 
+// A client that waits exactly Retry-After must get through, also when the emission
+// interval has a fractional millisecond (7 rpm = 8571.43 ms): Redis truncates Lua
+// numbers in replies, so the script has to round the wait up, not down.
+func TestRetryAfterIsEnoughWithFractionalInterval(t *testing.T) {
+	l, _, now := setup(t, 0)
+	ctx := context.Background()
+	if r, _ := l.Allow(ctx, "search", 7, 1); !r.Allowed {
+		t.Fatal("first request denied")
+	}
+	r, _ := l.Allow(ctx, "search", 7, 1)
+	if r.Allowed {
+		t.Fatal("second request at the same instant should be throttled")
+	}
+	*now = now.Add(r.RetryAfter)
+	if r2, _ := l.Allow(ctx, "search", 7, 1); !r2.Allowed {
+		t.Fatalf("denied again after waiting the advertised Retry-After %v (next wait %v)", r.RetryAfter, r2.RetryAfter)
+	}
+}
+
 func TestReserveSettleAndHardLimit(t *testing.T) {
 	l, _, _ := setup(t, 0)
 	ctx := context.Background()

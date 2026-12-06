@@ -6,7 +6,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"math"
 	"time"
 
 	"github.com/redis/go-redis/v9"
@@ -26,7 +25,7 @@ if tat < now then tat = now end
 local new_tat = tat + interval
 local allow_at = new_tat - tolerance
 if allow_at > now then
-  return {0, allow_at - now}
+  return {0, math.ceil(allow_at - now)}  -- whole ms, rounded up: Redis truncates Lua numbers in replies
 end
 redis.call('SET', KEYS[1], new_tat, 'PX', math.ceil(new_tat - now) + 1000)
 return {1, 0}
@@ -101,7 +100,7 @@ func (l *Limiter) Allow(ctx context.Context, team string, rpm, burst int) (RateR
 	if err != nil {
 		return RateResult{}, err
 	}
-	return RateResult{Allowed: res[0] == 1, RetryAfter: time.Duration(math.Ceil(float64(res[1]))) * time.Millisecond}, nil
+	return RateResult{Allowed: res[0] == 1, RetryAfter: time.Duration(res[1]) * time.Millisecond}, nil
 }
 
 type Reservation struct {
