@@ -35,6 +35,11 @@ grep -q '\[DONE\]' <<<"$out" && pass "streaming -> $chunks chunks + [DONE], usag
 
 code=$(post "$SEARCH" '{"model":"qwen2.5-1.5b-instruct","messages":[{"role":"user","content":"hi"}]}')
 [[ $code == 403 ]] && pass "search -> batch model -> 403 $(jq -r .error.code /tmp/tb-b)" || fail "policy $code"
+before=$(kubectl --context "$CTX" -n serving get deploy llm-batch -o jsonpath='{.spec.replicas}')
+t0=$(date +%s)
+code=$(post "$(key analytics)" '{"model":"qwen2.5-1.5b-instruct","max_tokens":16,"messages":[{"role":"user","content":"Say hi."}]}')
+[[ $code == 200 ]] || fail "analytics -> batch model -> $code $(cat /tmp/tb-b)"
+pass "analytics -> batch model -> 200 in $(( $(date +%s) - t0 ))s (pool had $before replicas; waited $(hdr X-Tollbooth-Upstream-Wait || true))"
 code=$(post "$SEARCH" '{"model":"gpt-5","messages":[{"role":"user","content":"hi"}]}')
 [[ $code == 404 ]] && pass "unknown model -> 404" || fail "unknown model $code"
 code=$(post "$SEARCH" '{"model":"qwen2.5-0.5b-instruct","max_tokens":99999,"messages":[{"role":"user","content":"hi"}]}')

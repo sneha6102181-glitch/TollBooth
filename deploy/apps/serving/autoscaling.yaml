@@ -1,0 +1,69 @@
+# Autoscaling for the model pools (ADR-0003). KEDA owns the replica count; the
+# Deployments deliberately set no `replicas`.
+#
+# Signal: tollbooth_upstream_inflight_requests, exported by the gateway: requests
+# waiting on or being served by a pool. It is measured upstream of the pool, so it
+# still exists when the pool has zero pods (llama.cpp's own queue metric vanishes
+# with the pods) and it includes requests held by the gateway during a cold start.
+#
+# Target: in-flight requests per replica = llama.cpp slots per replica
+# (LLAMA_ARG_PARALLEL). Above it, requests queue inside llama.cpp.
+# Bounds: chat 1-3 and batch 0-1 fit the serving ResourceQuota (9 of 10 CPU,
+# 5 of 7 Gi) and the laptop.
+apiVersion: keda.sh/v1alpha1
+kind: ScaledObject
+metadata:
+  name: llm-chat
+  namespace: serving
+spec:
+  scaleTargetRef: { name: llm-chat }
+  minReplicaCount: 1          # interactive traffic: never cold
+  maxReplicaCount: 3
+  pollingInterval: 5          # seconds; the query is cheap
+  # If Prometheus is unreachable KEDA can't see demand: hold a safe middle value.
+  fallback: { failureThreshold: 3, replicas: 2 }
+  advanced:
+    horizontalPodAutoscalerConfig:
+      behavior:
+        scaleUp:              # react at once; at most 2 new pods per 15 s
+          stabilizationWindowSeconds: 0
+          policies: [{ type: Pods, value: 2, periodSeconds: 15 }]
+        scaleDown:            # use the highest recommendation of the last 2 min,
+          stabilizationWindowSeconds: 120   # then remove one pod per minute
+          policies: [{ type: Pods, value: 1, periodSeconds: 60 }]
+  triggers:
+    - type: prometheus
+      metricType: AverageValue
+      metadata:
+        serverAddress: http://kps-prometheus.monitoring.svc:9090
+        # Average concurrency over the last minute (Little's law: L = arrival rate x time
+        # in system). Averaging smooths the 15 s gauge samples; HPA computes
+        # replicas = ceil(L / threshold).
+        query: sum(avg_over_time(tollbooth_upstream_inflight_requests{pool="chat"}[1m]))
+        threshold: "2"        # chat LLAMA_ARG_PARALLEL
+---
+apiVersion: keda.sh/v1alpha1
+kind: ScaledObject
+metadata:
+  name: llm-batch
+  namespace: serving
+spec:
+  scaleTargetRef: { name: llm-batch }
+  minReplicaCount: 0          # scale to zero: batch work tolerates a cold start
+  maxReplicaCount: 1
+  pollingInterval: 5
+  # Idle this long after the last request -> zero. Demo value; with ~$0.10/h idle
+  # cost and a cold start measured in seconds, 15-30 min is a sane production value.
+  cooldownPeriod: 180
+  # Scale-from-zero depends on Prometheus. If it is unreachable, run one replica
+  # so batch requests are served instead of waiting for a signal that never comes.
+  fallback: { failureThreshold: 3, replicas: 1 }
+  triggers:
+    - type: prometheus
+      metricType: AverageValue
+      metadata:
+        serverAddress: http://kps-prometheus.monitoring.svc:9090
+        # max, not avg: one request waiting for a cold pool must wake it.
+        query: sum(max_over_time(tollbooth_upstream_inflight_requests{pool="batch"}[1m]))
+        threshold: "1"        # batch LLAMA_ARG_PARALLEL
+        activationThreshold: "0"   # any demand at all wakes the pool (0 -> 1)

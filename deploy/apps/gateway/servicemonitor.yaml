@@ -8,4 +8,7 @@ spec:
     matchLabels: { tollbooth.dev/metrics: "true" }
   endpoints:
     - port: metrics
-      interval: 15s
+      # 5 s, not the 15 s default: tollbooth_upstream_inflight_requests drives KEDA, and
+      # a request waiting on a pool scaled to zero is invisible until the next scrape.
+      # A few hundred series, so the extra samples are cheap. ADR-0003.
+      interval: 5s

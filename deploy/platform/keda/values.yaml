@@ -1,0 +1,24 @@
+# KEDA: scales the model pools on demand measured at the gateway (ADR-0003).
+# Two pods: the operator (runs the scaling loop, does 0 <-> 1 itself) and the
+# metrics server (serves the external metric the HPA uses for 1 <-> N).
+
+# The admission webhook only validates ScaledObjects. Dropped to save a pod on a
+# laptop; manifests are validated in CI instead (phase 5).
+webhooks:
+  enabled: false
+
+resources:
+  operator:
+    requests: { cpu: 50m, memory: 64Mi }
+    limits: { cpu: 500m, memory: 256Mi }
+  metricServer:
+    requests: { cpu: 50m, memory: 64Mi }
+    limits: { cpu: 500m, memory: 256Mi }
+
+# Operator metrics (scaler errors, metric values KEDA saw) for the alert on a
+# broken scaler: if the trigger query fails, pools stop scaling silently.
+prometheus:
+  operator:
+    enabled: true
+    serviceMonitor:
+      enabled: true

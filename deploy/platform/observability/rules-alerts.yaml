@@ -68,6 +68,36 @@ spec:
           annotations:
             summary: "Model pool {{ $labels.deployment }} has no available replicas"
             runbook_url: docs/runbooks/model-pool-errors.md
+        - alert: TollboothAutoscalerErrors
+          # KEDA can't evaluate a pool's trigger (e.g. Prometheus unreachable): the pool stops
+          # following demand and, after 3 failures, sits at its fallback replica count.
+          # exported_namespace is the ScaledObject's namespace; "namespace" is the operator pod's.
+          expr: sum by (scaledObject) (increase(keda_scaled_object_errors_total{exported_namespace="serving"}[5m])) > 0
+          for: 2m
+          labels: { severity: warning, component: autoscaling }
+          annotations:
+            summary: "KEDA cannot evaluate the trigger for {{ $labels.scaledObject }}; pool replicas are not following demand"
+            runbook_url: docs/runbooks/autoscaling.md
+        - alert: TollboothEndpointDiscoveryFailing
+          # The gateway can't list a pool's EndpointSlices: it keeps balancing over the last
+          # known replicas, so new replicas get no traffic and removed ones cause retries.
+          expr: sum by (pool) (rate(tollbooth_endpoint_discovery_errors_total[5m])) > 0.5
+          for: 3m
+          labels: { severity: warning, component: gateway }
+          annotations:
+            summary: "Gateway endpoint discovery failing for pool {{ $labels.pool }} (stale replica list)"
+            runbook_url: docs/runbooks/autoscaling.md
+        - alert: TollboothPoolAtMaxReplicas
+          # Capacity ceiling: the pool is as big as the ResourceQuota allows and work still queues.
+          expr: |
+            (kube_horizontalpodautoscaler_status_current_replicas{job="kube-state-metrics", namespace="serving"}
+              >= kube_horizontalpodautoscaler_spec_max_replicas{job="kube-state-metrics", namespace="serving"})
+            and on () sum(tollbooth:pool_queue_depth) > 0
+          for: 10m
+          labels: { severity: warning, component: autoscaling }
+          annotations:
+            summary: "{{ $labels.horizontalpodautoscaler }} at max replicas for 10 min with requests still queued: raise maxReplicaCount/quota or add capacity"
+            runbook_url: docs/runbooks/autoscaling.md
         - alert: TollboothModelQueueBacklog
           expr: tollbooth:pool_queue_depth > 4
           for: 3m

@@ -120,9 +120,16 @@ unit = dashboard("tollbooth-unit-economics", "Tollbooth / Unit economics", desc=
            w=8, unit="short", desc="Completion tokens/s actually decoded by the model servers."),
      panel("timeseries", "Queue depth & in-flight", [
         ("tollbooth:pool_queue_depth{" + POOL + "}", "queued in llama.cpp {{pool}}"),
-        ("sum by (pool) (tollbooth_upstream_inflight_requests{" + POOL + "})", "gateway in-flight {{pool}}")],
-           w=8, unit="short", desc="The autoscaling signal (phase 4)."),
-     panel("timeseries", "Replicas by pool", [("tollbooth:pool_replicas:count{" + POOL + "}", "{{pool}}")], w=8, unit="short", decimals=0)],
+        ("sum by (pool) (tollbooth_upstream_inflight_requests{" + POOL + "})", "gateway in-flight {{pool}}"),
+        ("sum by (pool) (tollbooth_gateway_queued_requests{" + POOL + "})", "queued in gateway {{pool}}")],
+           w=8, unit="short", desc="In-flight = the KEDA signal. Excess requests wait in the gateway (FIFO) and go to the first free replica slot (ADR-0003)."),
+     panel("timeseries", "Replicas by pool", [("tollbooth:pool_replicas:count{" + POOL + "}", "{{pool}}")], w=8, unit="short", decimals=0,
+           desc="Available replicas. KEDA scales chat 1-3 on in-flight requests and batch 0-1 (ADR-0003).")],
+    [panel("timeseries", "Cold-start wait p95 (scale from zero)", [("tollbooth:upstream_wait_seconds:p95{" + POOL + "}", "{{pool}}")],
+           w=12, unit="s", desc="How long requests waited at the gateway for a pool to come up (15 min window). Only requests that waited count."),
+     panel("timeseries", "Requests that waited for a pool / min", [
+        ("sum by (pool) (rate(tollbooth_upstream_wait_seconds_count{" + POOL + "}[$__rate_interval])) * 60", "{{pool}}")],
+           w=12, unit="short", desc="Cold starts are paid by these requests: the cost side of scale to zero.")],
 ])
 unit["templating"] = {"list": [{"name": "pool", "type": "query", "datasource": PROM, "query": "label_values(tollbooth:pool_cost_per_hour:usd, pool)",
                                 "includeAll": True, "multi": True, "current": {"text": "All", "value": "$__all"}, "refresh": 2}]}

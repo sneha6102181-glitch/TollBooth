@@ -4,6 +4,11 @@ set -euo pipefail
 CTX=${CTX:-kind-tollbooth}
 check_pool() {
   local pool=$1 port=$2 model=$3
+  if [[ $(kubectl --context "$CTX" -n serving get deploy "llm-$pool" -o jsonpath='{.spec.replicas}') == 0 ]]; then
+    echo "== pool: $pool"
+    echo "  scaled to zero by KEDA (no demand); woken through the gateway in smoke-gateway"
+    return
+  fi
   kubectl --context "$CTX" -n serving port-forward "svc/llm-$pool" "$port:8080" >/dev/null 2>&1 &
   local pf=$!
   trap "kill $pf 2>/dev/null || true" RETURN

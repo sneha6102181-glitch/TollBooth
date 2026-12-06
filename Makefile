@@ -18,12 +18,13 @@ KPS_VERSION      := 94.5.0
 LOKI_VERSION     := 7.7.0
 ALLOY_VERSION    := 1.16.0
 OPENCOST_VERSION := 2.5.35
+KEDA_VERSION     := 2.21.1
 
 export CTX
 
 ##@ Lifecycle
 .PHONY: up down
-up: check-tools models cluster models-node images secrets observability serving data gateway ## Build everything from zero
+up: check-tools models cluster models-node images secrets observability keda serving data gateway ## Build everything from zero
 	@echo "Tollbooth is up. Try: make smoke"
 
 down: ## Destroy the local cluster (models stay cached in .cache/)
@@ -69,12 +70,21 @@ gateway: gateway-image ## Deploy the gateway (init container seeds teams + key h
 	@# :dev tag is reused across builds, so force new pods to pick up the new image
 	$(KUBECTL) -n gateway rollout restart deploy/gateway
 	$(KUBECTL) -n gateway rollout status deploy/gateway --timeout=180s
+	@# KEDA sees batch demand only through Prometheus scraping the gateway. A new
+	@# ServiceMonitor reaches Prometheus's config through a secret volume, which kubelet
+	@# syncs about a minute later; until then a request to the batch pool at zero waits
+	@# that minute too. Finish only once the gateway is scraped (instant on re-runs).
+	@printf 'waiting for Prometheus to scrape the gateway'; for _ in $$(seq 1 60); do \
+	  curl -sf --get http://localhost:9090/api/v1/query --data-urlencode 'query=sum(up{namespace="gateway"})' \
+	    | jq -e '.data.result[0].value[1] | tonumber >= 1' >/dev/null 2>&1 && { echo ' ok'; exit 0; }; \
+	  printf .; sleep 3; done; echo; echo 'gateway not scraped after 180s: check the ServiceMonitor'; exit 1
 
 .PHONY: helm-repos observability dashboards
 helm-repos:
 	@helm repo add prometheus-community https://prometheus-community.github.io/helm-charts >/dev/null
 	@helm repo add grafana https://grafana.github.io/helm-charts >/dev/null
 	@helm repo add opencost https://opencost.github.io/opencost-helm-chart >/dev/null
+	@helm repo add kedacore https://kedacore.github.io/charts >/dev/null
 	@helm repo update >/dev/null
 
 observability: helm-repos dashboards ## Prometheus, Grafana, Alertmanager, Loki, Alloy, Tempo, OpenCost + rules/dashboards
@@ -93,6 +103,14 @@ dashboards: ## Regenerate Grafana dashboard JSON from tools/dashboards.py
 	@python tools/dashboards.py deploy/platform/observability/dashboards
 
 ##@ Test
+.PHONY: keda
+keda: helm-repos ## KEDA (autoscaling for the model pools); before `serving`, which has ScaledObjects
+	$(KUBECTL) create namespace keda --dry-run=client -o yaml | $(KUBECTL) apply -f - >/dev/null
+	$(KUBECTL) label namespace keda --overwrite pod-security.kubernetes.io/enforce=restricted \
+	  tollbooth.dev/cost-center=platform-autoscaling >/dev/null
+	$(HELM) upgrade --install keda kedacore/keda --version $(KEDA_VERSION) \
+	  -n keda -f deploy/platform/keda/values.yaml --wait --timeout 5m
+
 .PHONY: test test-race
 test: ## Gateway unit tests
 	cd gateway && go vet ./... && go test -count=1 ./...

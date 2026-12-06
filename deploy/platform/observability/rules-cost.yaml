@@ -78,8 +78,12 @@ spec:
           expr: tollbooth:pool_cost_per_hour:usd * on (pool) tollbooth:pool_utilization:ratio
         - record: tollbooth:pool_idle_cost_per_hour:usd
           expr: tollbooth:pool_cost_per_hour:usd * on (pool) (1 - tollbooth:pool_utilization:ratio)
+        # available replicas per pool; 0 (not "no data") when KEDA scaled the pool to zero
         - record: tollbooth:pool_replicas:count
-          expr: count by (pool) (tollbooth:pod_pool:info)
+          expr: |
+            label_replace(
+              kube_deployment_status_replicas_available{job="kube-state-metrics", namespace="serving", deployment=~"llm-.+"},
+              "pool", "$1", "deployment", "llm-(.+)")
 
         # requests-vs-usage gap per namespace (all workloads, not just model pools)
         - record: tollbooth:namespace_cpu_request:cores
@@ -165,5 +169,10 @@ spec:
               and on (model) sum by (model) (rate(tollbooth_time_to_first_token_seconds_count[5m])) > 0
         - record: tollbooth:pool_generation_tokens_per_second
           expr: sum by (pool) (rate(llamacpp:tokens_predicted_total[2m]))
+        - record: tollbooth:upstream_wait_seconds:p95
+          # time requests waited for a pool to accept them (scale from zero); only waits are observed
+          expr: |
+            histogram_quantile(0.95, sum by (le, pool) (rate(tollbooth_upstream_wait_seconds_bucket[15m])))
+              and on (pool) sum by (pool) (rate(tollbooth_upstream_wait_seconds_count[15m])) > 0
         - record: tollbooth:pool_queue_depth
           expr: sum by (pool) (llamacpp:requests_deferred)
