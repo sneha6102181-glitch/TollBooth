@@ -10,14 +10,17 @@
 - **Phase 1** (done): cluster and model serving.
 - **Phase 2** (done): Go gateway with metering, budgets and cache.
 - **Phase 3** (done): observability and cost: Prometheus, Grafana, Loki, Tempo and OpenCost; cost per team and per 1K tokens; budget alerts.
+- **Phase 4** (done): autoscaling: KEDA on in-flight requests, batch pool scales to zero, gateway-side load balancing, k6 load tests.
 
 ## Quickstart
 ```bash
 make check-tools   # prerequisites + Docker memory
-make up            # kind cluster (Terraform), observability, model pools, Postgres/Valkey, gateway
+make up            # kind cluster (Terraform), observability, KEDA, model pools, Postgres/Valkey, gateway
 make smoke         # end-to-end checks: models, auth, budgets, cache, streaming, ledger
 make traffic       # 3 minutes of mixed multi-team traffic for the dashboards
 make demo-budget   # a team blows its budget: warnings -> 429s -> alerts -> dashboard
+make demo-scale    # batch pool wakes from zero; chat pool scales 1 -> 3 under k6 load
+make load-test RATE=2 HOLD=3m [FIXED=1]   # k6 against the chat pool, autoscaled or pinned
 make report        # cost report (markdown) for the last WINDOW=7d
 make down
 ```
@@ -42,6 +45,7 @@ Response headers tell the caller where they stand:
 | `X-Tollbooth-Budget-Committed` / `-Limit` | monthly tokens committed (incl. this request's reservation) / hard limit |
 | `X-Tollbooth-Budget-Warning` | present once the team passes its soft limit |
 | `Retry-After` | on `429 rate_limit_exceeded` |
+| `X-Tollbooth-Upstream-Wait` | how long the request waited for a model replica (pool scaled to zero, or all slots busy) |
 
 Over the hard budget, the response is `429` with `"code": "budget_exceeded"` and a message
 saying how much budget is left.
@@ -56,22 +60,43 @@ saying how much budget is left.
 ## How cost is computed
 Prices live in one file, [`config/pricing.yaml`](config/pricing.yaml): simulated on-demand rates
 of $0.031611 per vCPU-hour and $0.004237 per GiB-hour. OpenCost prices every pod at
-`max(request, usage) × price`. Prometheus recording rules then join that with the gateway's
+`max(request, usage) Ã— price`. Prometheus recording rules then join that with the gateway's
 token metrics:
 
 - **Effective $/1K tokens:** what a model pool costs, idle time included, divided by the tokens it served.
 - **Compute $/1K tokens:** only the *busy* share of the pool (CPU used / requested) per 1K tokens.
   The gap between the two is idle capacity.
-- **Team showback:** each team's token share × the pool's busy cost. Idle capacity is the
+- **Team showback:** each team's token share Ã— the pool's busy cost. Idle capacity is the
   platform's line item, not spread across teams.
-- **Cache savings:** tokens served from cache × compute $/1K.
+- **Cache savings:** tokens served from cache Ã— compute $/1K.
 
 The full reasoning, and two bugs found by checking the numbers against invariants, are in
 [ADR-0006](docs/adr/0006-cost-model.md).
 
+## How it scales
+The gateway counts in-flight requests per model pool. KEDA scales the chat pool from 1 to 3
+replicas (2 in-flight per replica = its llama.cpp slots) and the batch pool from 0 to 1. A
+request for a pool with no ready replica waits in the gateway until one is up. The gateway
+also does the load balancing: it sends each request to the least-loaded replica, up to its
+slot count, and queues the rest. kube-proxy's random, per-connection choice left queued
+requests stranded on the old replica during scale-out.
+
+Measured with k6 at 2 req/s, where one chat replica completes ~1.2 req/s
+([ADR-0003](docs/adr/0003-queue-depth-autoscaling.md)):
+
+| Chat pool | p50 | p95 |
+|---|---|---|
+| fixed 1 replica | 42.3 s | 75.6 s (84 requests dropped) |
+| autoscaled 1â†’3, gateway balancing | 2.26 s | 10.4 s |
+| fixed 3 replicas (always paying for peak) | 2.27 s | 4.46 s |
+
+Batch cold start from zero: ~8 s end to end (model load 1.2-1.7 s). The idle floor of the
+model pools dropped from $0.171/h to $0.0675/h (-60%).
+
 ## Design decisions
 - [ADR-0001](docs/adr/0001-llama-cpp-over-ollama.md): llama.cpp server instead of Ollama.
 - [ADR-0002](docs/adr/0002-two-model-pools.md): two model pools, weights mounted through a PV.
+- [ADR-0003](docs/adr/0003-queue-depth-autoscaling.md): autoscale on in-flight requests, scale batch to zero, balance in the gateway.
 - [ADR-0004](docs/adr/0004-budget-enforcement.md): reserve-then-settle budgets in Valkey, Postgres ledger, fail closed.
 - [ADR-0005](docs/adr/0005-response-cache.md): exact cache, team-scoped, `temperature: 0` only.
 - [ADR-0006](docs/adr/0006-cost-model.md): cost model: OpenCost allocation, busy vs idle split, showback by token share.
