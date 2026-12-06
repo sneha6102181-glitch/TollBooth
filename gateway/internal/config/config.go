@@ -23,13 +23,14 @@ type Config struct {
 	RedisAddr       string
 	RedisPassword   string
 	Upstreams       map[string]Upstream
-	DefaultMaxTok   int           // injected when the client sends no max_tokens
-	MaxTokCap       int           // hard ceiling per request
-	CacheEnabled    bool          // exact-match response cache
-	CacheTTL        time.Duration //
-	FailOpen        bool          // if Valkey is down: true = serve unmetered, false = 503
-	UpstreamTimeout time.Duration // includes scale-from-zero cold start for batch pools
-	TeamRefresh     time.Duration // how often team budgets/limits are reloaded from Postgres
+	DefaultMaxTok   int            // injected when the client sends no max_tokens
+	MaxTokCap       int            // hard ceiling per request
+	CacheEnabled    bool           // exact-match response cache
+	CacheTTL        time.Duration  //
+	FailOpen        bool           // if Valkey is down: true = serve unmetered, false = 503
+	UpstreamTimeout time.Duration  // includes scale-from-zero cold start for batch pools
+	PoolSlots       map[string]int // pool -> llama.cpp slots per replica; set = gateway balances that pool (ADR-0003)
+	TeamRefresh     time.Duration  // how often team budgets/limits are reloaded from Postgres
 	MaxBodyBytes    int64
 	LogLevel        string
 }
@@ -59,6 +60,9 @@ func Load() (Config, error) {
 		return c, err
 	}
 	c.Upstreams = ups
+	if c.PoolSlots, err = ParsePoolSlots(os.Getenv("POOL_SLOTS")); err != nil {
+		return c, err
+	}
 	if c.DefaultMaxTok > c.MaxTokCap {
 		return c, fmt.Errorf("DEFAULT_MAX_TOKENS (%d) > MAX_TOKENS_CAP (%d)", c.DefaultMaxTok, c.MaxTokCap)
 	}
@@ -81,6 +85,24 @@ func ParseUpstreams(s string) (map[string]Upstream, error) {
 	}
 	if len(out) == 0 {
 		return nil, fmt.Errorf("UPSTREAMS is empty")
+	}
+	return out, nil
+}
+
+// ParsePoolSlots parses "chat=2,batch=1".
+func ParsePoolSlots(s string) (map[string]int, error) {
+	out := map[string]int{}
+	for _, item := range strings.Split(s, ",") {
+		item = strings.TrimSpace(item)
+		if item == "" {
+			continue
+		}
+		k, v, ok := strings.Cut(item, "=")
+		n, err := strconv.Atoi(v)
+		if !ok || k == "" || err != nil || n < 1 {
+			return nil, fmt.Errorf("bad POOL_SLOTS entry %q (want pool=slots, slots >= 1)", item)
+		}
+		out[k] = n
 	}
 	return out, nil
 }

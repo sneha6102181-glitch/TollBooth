@@ -15,6 +15,7 @@ import (
 	"io"
 	"log/slog"
 	"math"
+	"net"
 	"net/http"
 	"strconv"
 	"time"
@@ -25,6 +26,7 @@ import (
 	"go.opentelemetry.io/otel/trace"
 
 	"github.com/sneha6102181-glitch/tollbooth/gateway/internal/auth"
+	"github.com/sneha6102181-glitch/tollbooth/gateway/internal/balancer"
 	"github.com/sneha6102181-glitch/tollbooth/gateway/internal/cache"
 	"github.com/sneha6102181-glitch/tollbooth/gateway/internal/config"
 	"github.com/sneha6102181-glitch/tollbooth/gateway/internal/limits"
@@ -58,6 +60,7 @@ type Handler struct {
 	ledger Recorder
 	m      *meter.Metrics
 	client *http.Client
+	pools  map[string]*balancer.Pool // pool name -> gateway-side balancer; absent = use the Service URL
 	ready  func(ctx context.Context) error
 	now    func() time.Time
 }
@@ -98,8 +101,12 @@ type call struct {
 	status   int
 	usage    openai.Usage
 	ttft     time.Duration
+	wait     time.Duration // time spent waiting for the pool to accept the request (scale from zero)
 	upstream bool
 }
+
+// SetBalancers makes the handler dispatch to pool replicas itself (ADR-0003).
+func (h *Handler) SetBalancers(pools map[string]*balancer.Pool) { h.pools = pools }
 
 func writeErr(w http.ResponseWriter, status int, typ, code, msg string) {
 	w.Header().Set("Content-Type", "application/json")
@@ -315,12 +322,11 @@ func (h *Handler) forward(w http.ResponseWriter, ctx context.Context, c *call, u
 	inflight.Inc()
 	defer inflight.Dec()
 
-	// A fresh request: the client's Authorization header (its team API key)
-	// is never forwarded to the model server.
-	ureq, _ := http.NewRequestWithContext(ctx, http.MethodPost, up.URL+"/v1/chat/completions", bytes.NewReader(req.Body()))
-	ureq.Header.Set("Content-Type", "application/json")
-	ureq.Header.Set("X-Request-Id", c.id)
-	resp, err := h.client.Do(ureq)
+	resp, release, err := h.send(ctx, c, up, req.Body())
+	defer release() // after the body (incl. a stream) has been relayed: the replica's slot is busy until then
+	if c.wait > 0 {
+		w.Header().Set("X-Tollbooth-Upstream-Wait", c.wait.Round(time.Millisecond).String())
+	}
 	if err != nil {
 		status, code := http.StatusBadGateway, "upstream_unavailable"
 		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
@@ -347,6 +353,77 @@ func (h *Handler) forward(w http.ResponseWriter, ctx context.Context, c *call, u
 		h.unary(w, ctx, c, resp.Body, cacheKey)
 	}
 	return int64(c.usage.Total())
+}
+
+// send posts the request to the pool and returns the response plus a release func
+// that frees the replica's slot (always non-nil; call it when the response is done).
+//
+// With a balancer the gateway picks the replica and queues when every slot is busy
+// or the pool has no ready replica (scale from zero). Without one it posts to the
+// Service; a pool with no ready endpoints then refuses connections, and we retry.
+// Either way the request counts as in-flight while it waits, which is the signal
+// KEDA scales on. Only failures that guarantee the model server did not process
+// the request are retried: a failed dial (nothing was sent) and 503 (llama.cpp
+// still loading the model). Errors after the request was sent are returned as is:
+// a POST is not idempotent and tokens may already have been generated.
+func (h *Handler) send(ctx context.Context, c *call, up config.Upstream, body []byte) (*http.Response, func(), error) {
+	start, backoff := time.Now(), 250*time.Millisecond
+	noop := func() {}
+	defer func() {
+		if c.wait > 0 {
+			h.m.UpstreamWait.WithLabelValues(up.Pool).Observe(c.wait.Seconds())
+		}
+	}()
+	pool := h.pools[up.Pool]
+	for {
+		target, release := up.URL, noop
+		if pool != nil && pool.Synced() {
+			addr, rel, err := pool.Acquire(ctx)
+			if err != nil {
+				c.wait = time.Since(start)
+				return nil, noop, fmt.Errorf("no free replica in pool %q after %s: %w", up.Pool, c.wait.Round(time.Second), err)
+			}
+			target, release = "http://"+addr, rel
+		}
+		if w := time.Since(start); w >= time.Millisecond {
+			c.wait = w
+		}
+		// A fresh request: the client's Authorization header (its team API key)
+		// is never forwarded to the model server.
+		ureq, _ := http.NewRequestWithContext(ctx, http.MethodPost, target+"/v1/chat/completions", bytes.NewReader(body))
+		ureq.Header.Set("Content-Type", "application/json")
+		ureq.Header.Set("X-Request-Id", c.id)
+		resp, err := h.client.Do(ureq)
+		if !notReady(resp, err) {
+			return resp, release, err
+		}
+		if resp != nil {
+			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
+			resp.Body.Close()
+		}
+		release()
+		select {
+		case <-ctx.Done():
+			c.wait = time.Since(start)
+			if err == nil {
+				err = fmt.Errorf("pool not ready after %s: %w", c.wait.Round(time.Second), ctx.Err())
+			}
+			return nil, noop, err
+		case <-time.After(backoff):
+		}
+		c.wait = time.Since(start)
+		backoff = min(backoff*2, 2*time.Second)
+	}
+}
+
+// notReady reports whether the pool could not take the request yet, in a way
+// that guarantees the request was not processed.
+func notReady(resp *http.Response, err error) bool {
+	if err != nil {
+		var op *net.OpError
+		return errors.As(err, &op) && op.Op == "dial"
+	}
+	return resp.StatusCode == http.StatusServiceUnavailable
 }
 
 func (h *Handler) unary(w http.ResponseWriter, ctx context.Context, c *call, body io.Reader, cacheKey string) {
@@ -480,7 +557,8 @@ func (h *Handler) finish(ctx context.Context, c *call) {
 	// Prompts and completions are never logged: only sizes and outcomes.
 	slog.Info("request", "request_id", c.id, "trace_id", sc.TraceID().String(), "team", c.team, "model", c.model,
 		"pool", c.pool, "status", c.status, "cache", c.cache, "prompt_tokens", c.usage.PromptTokens,
-		"completion_tokens", c.usage.CompletionTokens, "latency_ms", elapsed.Milliseconds(), "ttft_ms", c.ttft.Milliseconds())
+		"completion_tokens", c.usage.CompletionTokens, "latency_ms", elapsed.Milliseconds(), "ttft_ms", c.ttft.Milliseconds(),
+		"upstream_wait_ms", c.wait.Milliseconds())
 }
 
 func requestID(r *http.Request) string {

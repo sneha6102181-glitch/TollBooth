@@ -103,6 +103,7 @@ func run() error {
 	m := meter.New(reg)
 	for _, u := range cfg.Upstreams {
 		m.ModelInfo.WithLabelValues(u.Model, u.Pool).Set(1)
+		m.Inflight.WithLabelValues(u.Pool, u.Model).Set(0) // series exists before the first request: KEDA reads 0, not "no data"
 	}
 
 	registry := teams.NewRegistry(st, func(ts []store.Team) {
@@ -126,8 +127,12 @@ func run() error {
 	if cfg.CacheEnabled {
 		c = cache.New(rdb, cfg.CacheTTL)
 	}
+	// No keep-alive to the model pools. Through a Service, kube-proxy picks a backend per
+	// connection, so pooled connections pinned traffic to the pods that existed when they
+	// were opened (measured: ADR-0003). Balanced pools dial replicas directly, where it
+	// doesn't matter. A request lasts seconds; an in-cluster TCP handshake < 1 ms.
 	client := &http.Client{Transport: otelhttp.NewTransport(&http.Transport{
-		MaxIdleConnsPerHost: 64, IdleConnTimeout: 90 * time.Second, ResponseHeaderTimeout: cfg.UpstreamTimeout,
+		DisableKeepAlives: true, ResponseHeaderTimeout: cfg.UpstreamTimeout,
 	})}
 	ready := func(ctx context.Context) error {
 		if err := st.Ping(ctx); err != nil {
@@ -139,6 +144,11 @@ func run() error {
 		return nil
 	}
 	h := proxy.New(cfg, auth.New(st, time.Minute), registry, limits.New(rdb, st), c, lw, m, client, ready)
+	if pools, err := startDiscovery(ctx, cfg, m); err != nil {
+		slog.Warn("gateway-side balancing disabled; using pool Services", "err", err)
+	} else if pools != nil {
+		h.SetBalancers(pools)
+	}
 
 	api := &http.Server{Addr: cfg.ListenAddr, Handler: otelhttp.NewHandler(h.Routes(), "gateway",
 		otelhttp.WithFilter(func(r *http.Request) bool { return r.URL.Path != "/healthz" && r.URL.Path != "/readyz" })),

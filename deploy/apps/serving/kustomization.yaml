@@ -6,4 +6,5 @@ resources:
   - models-volume.yaml
   - pools/chat
   - pools/batch
+  - gateway-access.yaml   # RBAC: gateway reads EndpointSlices here
   - podmonitor.yaml   # scraped by Prometheus (CRD from kube-prometheus-stack)

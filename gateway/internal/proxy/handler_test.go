@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -19,6 +20,7 @@ import (
 	"github.com/redis/go-redis/v9"
 
 	"github.com/sneha6102181-glitch/tollbooth/gateway/internal/auth"
+	"github.com/sneha6102181-glitch/tollbooth/gateway/internal/balancer"
 	"github.com/sneha6102181-glitch/tollbooth/gateway/internal/cache"
 	"github.com/sneha6102181-glitch/tollbooth/gateway/internal/config"
 	"github.com/sneha6102181-glitch/tollbooth/gateway/internal/limits"
@@ -46,7 +48,11 @@ type fakeLedger struct {
 	recs []store.UsageRecord
 }
 
-func (f *fakeLedger) Record(r store.UsageRecord) { f.mu.Lock(); f.recs = append(f.recs, r); f.mu.Unlock() }
+func (f *fakeLedger) Record(r store.UsageRecord) {
+	f.mu.Lock()
+	f.recs = append(f.recs, r)
+	f.mu.Unlock()
+}
 func (f *fakeLedger) MonthUsage(context.Context, string, time.Time) (int64, error) {
 	return 0, nil
 }
@@ -81,6 +87,7 @@ func (f *fakeModel) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 type env struct {
 	srv    *httptest.Server
+	h      *Handler
 	model  *fakeModel
 	ledger *fakeLedger
 	m      *meter.Metrics
@@ -88,7 +95,10 @@ type env struct {
 	mr     *miniredis.Miniredis
 }
 
-func newEnv(t *testing.T, team store.Team) *env {
+func newEnv(t *testing.T, team store.Team) *env { return newEnvWith(t, team, nil) }
+
+// newEnvWith lets a test add upstreams or change limits before the handler is built.
+func newEnvWith(t *testing.T, team store.Team, tweak func(*config.Config)) *env {
 	t.Helper()
 	model := &fakeModel{}
 	up := httptest.NewServer(model)
@@ -104,13 +114,16 @@ func newEnv(t *testing.T, team store.Team) *env {
 		},
 		DefaultMaxTok: 100, MaxTokCap: 1000, MaxBodyBytes: 1 << 20, UpstreamTimeout: 5 * time.Second,
 	}
+	if tweak != nil {
+		tweak(&cfg)
+	}
 	m := meter.New(prometheus.NewRegistry())
 	lim := limits.New(rdb, led)
 	h := New(cfg, fakeAuth{"key-search": team.ID}, fakeTeams{team.ID: team}, lim, cache.New(rdb, time.Hour),
 		led, m, http.DefaultClient, func(context.Context) error { return nil })
 	srv := httptest.NewServer(h.Routes())
 	t.Cleanup(srv.Close)
-	return &env{srv: srv, model: model, ledger: led, m: m, lim: lim, mr: mr}
+	return &env{srv: srv, h: h, model: model, ledger: led, m: m, lim: lim, mr: mr}
 }
 
 var defaultTeam = store.Team{ID: "search", MonthlyTokenBudget: 100_000, SoftLimitPct: 80, RPM: 6000, Burst: 100}
@@ -279,14 +292,127 @@ func TestModelRoutingAndPolicy(t *testing.T) {
 	}
 }
 
-func TestUpstreamFailureReleasesReservation(t *testing.T) {
-	e := newEnv(t, defaultTeam) // "big" points at a closed port
-	resp, body := e.post(t, "key-search", `{"model":"big","messages":[{"role":"user","content":"hi"}]}`)
-	if resp.StatusCode != 502 || !strings.Contains(body, "upstream_unavailable") {
+func TestPoolThatNeverComesUpTimesOutAndReleasesBudget(t *testing.T) {
+	e := newEnvWith(t, defaultTeam, func(c *config.Config) { c.UpstreamTimeout = 1500 * time.Millisecond })
+	start := time.Now()
+	resp, body := e.post(t, "key-search", `{"model":"big","messages":[{"role":"user","content":"hi"}]}`) // closed port
+	if resp.StatusCode != 504 || !strings.Contains(body, "upstream_timeout") {
 		t.Fatalf("%d %s", resp.StatusCode, body)
+	}
+	if d := time.Since(start); d < time.Second {
+		t.Fatalf("gave up after %s: should wait for the pool until the upstream timeout", d)
 	}
 	if u := e.used(t); u != 0 {
 		t.Fatalf("failed request must not consume budget, used=%d", u)
+	}
+}
+
+// freeAddr returns a local address nothing listens on (yet).
+func freeAddr(t *testing.T) string {
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := l.Addr().String()
+	l.Close()
+	return addr
+}
+
+func TestScaleFromZeroWaitsForPool(t *testing.T) {
+	addr := freeAddr(t) // the pool is "scaled to zero": connections are refused
+	e := newEnvWith(t, defaultTeam, func(c *config.Config) {
+		c.Upstreams["cold"] = config.Upstream{Model: "cold", Pool: "batch", URL: "http://" + addr}
+	})
+	model := &fakeModel{}
+	go func() { // a replica becomes ready 700 ms later
+		time.Sleep(700 * time.Millisecond)
+		l, err := net.Listen("tcp", addr)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		srv := &http.Server{Handler: model}
+		t.Cleanup(func() { srv.Close() })
+		_ = srv.Serve(l)
+	}()
+	inflightSeen := make(chan float64, 1)
+	go func() {
+		time.Sleep(400 * time.Millisecond)
+		inflightSeen <- testutil.ToFloat64(e.m.Inflight.WithLabelValues("batch", "cold"))
+	}()
+
+	resp, body := e.post(t, "key-search", `{"model":"cold","messages":[{"role":"user","content":"hi"}]}`)
+	if resp.StatusCode != 200 {
+		t.Fatalf("%d %s", resp.StatusCode, body)
+	}
+	wait, err := time.ParseDuration(resp.Header.Get("X-Tollbooth-Upstream-Wait"))
+	if err != nil || wait < 500*time.Millisecond {
+		t.Fatalf("X-Tollbooth-Upstream-Wait=%q, want >= 500ms", resp.Header.Get("X-Tollbooth-Upstream-Wait"))
+	}
+	if inflightWhileWaiting := <-inflightSeen; inflightWhileWaiting != 1 {
+		t.Fatalf("a waiting request must count as in-flight (the KEDA signal), got %v", inflightWhileWaiting)
+	}
+	if n := model.calls.Load(); n != 1 {
+		t.Fatalf("model called %d times, want 1", n)
+	}
+	if n := testutil.CollectAndCount(e.m.UpstreamWait); n != 1 {
+		t.Fatalf("upstream wait histogram series = %d, want 1", n)
+	}
+}
+
+func TestLoadingModel503IsRetried(t *testing.T) {
+	var calls atomic.Int64
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if calls.Add(1) <= 2 {
+			http.Error(w, `{"error":{"code":503,"message":"Loading model"}}`, http.StatusServiceUnavailable)
+			return
+		}
+		(&fakeModel{}).ServeHTTP(w, r)
+	}))
+	t.Cleanup(up.Close)
+	e := newEnvWith(t, defaultTeam, func(c *config.Config) {
+		c.Upstreams["loading"] = config.Upstream{Model: "loading", Pool: "batch", URL: up.URL}
+	})
+	resp, body := e.post(t, "key-search", `{"model":"loading","messages":[{"role":"user","content":"hi"}]}`)
+	if resp.StatusCode != 200 || calls.Load() != 3 {
+		t.Fatalf("status %d after %d calls: %s", resp.StatusCode, calls.Load(), body)
+	}
+}
+
+// Once the request may have reached the model, retrying could generate (and
+// bill) twice: errors after sending are returned, never retried.
+func TestErrorsAfterSendingAreNotRetried(t *testing.T) {
+	var calls atomic.Int64
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		if strings.Contains(r.Header.Get("X-Request-Id"), "reset") {
+			conn, _, _ := w.(http.Hijacker).Hijack()
+			conn.Close() // connection dies mid-request
+			return
+		}
+		http.Error(w, `{"error":{"message":"boom"}}`, http.StatusInternalServerError)
+	}))
+	t.Cleanup(up.Close)
+	e := newEnvWith(t, defaultTeam, func(c *config.Config) {
+		c.Upstreams["flaky"] = config.Upstream{Model: "flaky", Pool: "chat", URL: up.URL}
+	})
+	for _, tc := range []struct {
+		id   string
+		want int
+	}{{"plain-500", 500}, {"reset-1", 502}} {
+		calls.Store(0)
+		req, _ := http.NewRequest("POST", e.srv.URL+"/v1/chat/completions",
+			strings.NewReader(`{"model":"flaky","messages":[{"role":"user","content":"hi"}]}`))
+		req.Header.Set("Authorization", "Bearer key-search")
+		req.Header.Set("X-Request-Id", tc.id)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != tc.want || calls.Load() != 1 {
+			t.Fatalf("%s: status %d after %d upstream calls, want %d after 1", tc.id, resp.StatusCode, calls.Load(), tc.want)
+		}
 	}
 }
 
@@ -302,5 +428,60 @@ func TestConcurrentRequestsNeverOverspend(t *testing.T) {
 	wg.Wait()
 	if u := e.used(t); u > 1000 {
 		t.Fatalf("overspent under concurrency: %d > 1000", u)
+	}
+}
+
+// slowModel serves one completion after a delay and records its peak concurrency.
+type slowModel struct {
+	cur, peak, calls atomic.Int64
+}
+
+func (s *slowModel) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	n := s.cur.Add(1)
+	defer s.cur.Add(-1)
+	for p := s.peak.Load(); n > p && !s.peak.CompareAndSwap(p, n); p = s.peak.Load() {
+	}
+	s.calls.Add(1)
+	time.Sleep(150 * time.Millisecond)
+	(&fakeModel{}).ServeHTTP(w, r)
+}
+
+func TestBalancedPoolCapsSlotsAndSpreadsLoad(t *testing.T) {
+	a, b := &slowModel{}, &slowModel{}
+	sa, sb := httptest.NewServer(a), httptest.NewServer(b)
+	t.Cleanup(sa.Close)
+	t.Cleanup(sb.Close)
+	e := newEnvWith(t, defaultTeam, func(c *config.Config) {
+		c.Upstreams["bal"] = config.Upstream{Model: "bal", Pool: "balanced", URL: "http://unused.invalid"}
+	})
+	pool := balancer.New("balanced", 1)
+	pool.SetEndpoints([]string{strings.TrimPrefix(sa.URL, "http://"), strings.TrimPrefix(sb.URL, "http://")})
+	e.h.SetBalancers(map[string]*balancer.Pool{"balanced": pool})
+
+	var wg sync.WaitGroup
+	codes := make(chan int, 6)
+	for i := 0; i < 6; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			resp, _ := e.post(t, "key-search", `{"model":"bal","temperature":0.5,"messages":[{"role":"user","content":"hi"}]}`)
+			codes <- resp.StatusCode
+		}()
+	}
+	wg.Wait()
+	close(codes)
+	for c := range codes {
+		if c != 200 {
+			t.Fatalf("status %d", c)
+		}
+	}
+	if a.peak.Load() > 1 || b.peak.Load() > 1 {
+		t.Fatalf("slot cap exceeded: peak a=%d b=%d (slot must be held until the response is done)", a.peak.Load(), b.peak.Load())
+	}
+	if a.calls.Load() != 3 || b.calls.Load() != 3 {
+		t.Fatalf("load not spread: a=%d b=%d", a.calls.Load(), b.calls.Load())
+	}
+	if _, q, inf := pool.Stats(); q != 0 || inf[strings.TrimPrefix(sa.URL, "http://")] != 0 {
+		t.Fatalf("slots not released: queued=%d inflight=%v", q, inf)
 	}
 }

@@ -16,6 +16,10 @@ type Metrics struct {
 	Duration         *prometheus.HistogramVec
 	TTFT             *prometheus.HistogramVec
 	Inflight         *prometheus.GaugeVec
+	UpstreamWait     *prometheus.HistogramVec
+	PoolEndpoints    *prometheus.GaugeVec
+	GatewayQueued    *prometheus.GaugeVec
+	DiscoveryErrors  *prometheus.CounterVec
 	BudgetUsed       *prometheus.GaugeVec
 	BudgetLimit      *prometheus.GaugeVec
 	ModelInfo        *prometheus.GaugeVec
@@ -43,6 +47,15 @@ func New(reg prometheus.Registerer) *Metrics {
 			Help: "Time to first streamed content token.", Buckets: latencyBuckets}, []string{"model"}),
 		Inflight: f.NewGaugeVec(prometheus.GaugeOpts{Name: "tollbooth_upstream_inflight_requests",
 			Help: "Requests currently waiting on or being served by a model pool (autoscaling signal)."}, []string{"pool", "model"}),
+		UpstreamWait: f.NewHistogramVec(prometheus.HistogramOpts{Name: "tollbooth_upstream_wait_seconds",
+			Help:    "Time requests waited before being sent to a pool: gateway queue (all slots busy), scale from zero, rollouts. Only waits > 0 are observed.",
+			Buckets: []float64{0.5, 1, 2, 5, 10, 15, 20, 30, 45, 60, 90, 120, 180}}, []string{"pool"}),
+		PoolEndpoints: f.NewGaugeVec(prometheus.GaugeOpts{Name: "tollbooth_pool_endpoints",
+			Help: "Ready replicas of a pool as seen by this gateway's endpoint discovery."}, []string{"pool"}),
+		GatewayQueued: f.NewGaugeVec(prometheus.GaugeOpts{Name: "tollbooth_gateway_queued_requests",
+			Help: "Requests held in this gateway waiting for a free slot on a pool replica."}, []string{"pool"}),
+		DiscoveryErrors: f.NewCounterVec(prometheus.CounterOpts{Name: "tollbooth_endpoint_discovery_errors_total",
+			Help: "Failed EndpointSlice polls (last known endpoints are kept)."}, []string{"pool"}),
 		BudgetUsed: f.NewGaugeVec(prometheus.GaugeOpts{Name: "tollbooth_budget_used_tokens",
 			Help: "Tokens committed against the team's monthly budget (as last seen by this replica)."}, []string{"team"}),
 		BudgetLimit: f.NewGaugeVec(prometheus.GaugeOpts{Name: "tollbooth_budget_limit_tokens",

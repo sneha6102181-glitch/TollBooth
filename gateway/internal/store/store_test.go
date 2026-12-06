@@ -10,7 +10,8 @@ import (
 )
 
 // Integration test against a real Postgres. Run with:
-//   TEST_DATABASE_URL=postgres://... go test ./internal/store/
+//
+//	TEST_DATABASE_URL=postgres://... go test ./internal/store/
 func testStore(t *testing.T) *Store {
 	t.Helper()
 	url := os.Getenv("TEST_DATABASE_URL")

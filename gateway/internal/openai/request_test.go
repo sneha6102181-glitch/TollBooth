@@ -26,9 +26,9 @@ func TestParseChatDefaultsAndRewrites(t *testing.T) {
 
 func TestParseChatValidation(t *testing.T) {
 	cases := map[string]string{
-		`not json`:                                       "JSON object",
-		`{"messages":[{"role":"user"}]}`:                 "'model'",
-		`{"model":"m","messages":[]}`:                    "'messages'",
+		`not json`:                                        "JSON object",
+		`{"messages":[{"role":"user"}]}`:                  "'model'",
+		`{"model":"m","messages":[]}`:                     "'messages'",
 		`{"model":"m","messages":[{}],"max_tokens":5000}`: "exceeds the gateway cap",
 		`{"model":"m","messages":[{}],"max_tokens":0}`:    "positive integer",
 		`{"model":"m","messages":[{}],"n":2}`:             "not supported",

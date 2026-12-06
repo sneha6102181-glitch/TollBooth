@@ -1,3 +1,10 @@
+# Own identity, so RBAC can name it (serving/gateway-access.yaml grants read on EndpointSlices).
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: gateway
+automountServiceAccountToken: false
+---
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -15,6 +22,9 @@ spec:
     metadata:
       labels: { app.kubernetes.io/name: gateway, app.kubernetes.io/part-of: tollbooth }
     spec:
+      serviceAccountName: gateway
+      # No token for every container: only the gateway container mounts one (volume
+      # "kube-api" below). The seed init container, which reads plaintext keys, gets none.
       automountServiceAccountToken: false
       enableServiceLinks: false
       # > the gateway's 30s graceful shutdown, so in-flight budgets get settled
@@ -61,6 +71,9 @@ spec:
             - { name: CACHE_TTL, value: "1h" }
             - { name: FAIL_OPEN, value: "false" }   # ADR-0004: budgets are a control, fail closed
             - { name: UPSTREAM_TIMEOUT, value: "180s" }
+            # Gateway-side balancing: per replica, at most this many requests (= llama.cpp
+            # LLAMA_ARG_PARALLEL); the rest queue in the gateway, FIFO. ADR-0003.
+            - { name: POOL_SLOTS, value: "chat=2,batch=1" }
             # traces -> Tempo (OTLP/HTTP). 100% sampling is fine at demo volume; production
             # would use parentbased_traceidratio with a small ratio or tail sampling.
             - { name: OTEL_EXPORTER_OTLP_ENDPOINT, value: "http://tempo.monitoring.svc:4318" }
@@ -83,7 +96,17 @@ spec:
           livenessProbe:
             httpGet: { path: /healthz, port: http }
             periodSeconds: 10
+          volumeMounts:
+            - { name: kube-api, mountPath: /var/run/secrets/kubernetes.io/serviceaccount, readOnly: true }
       volumes:
+        # What automount would provide (short-lived token, cluster CA, namespace), mounted
+        # into the gateway container only.
+        - name: kube-api
+          projected:
+            sources:
+              - serviceAccountToken: { path: token, expirationSeconds: 3600 }
+              - configMap: { name: kube-root-ca.crt, items: [{ key: ca.crt, path: ca.crt }] }
+              - downwardAPI: { items: [{ path: namespace, fieldRef: { fieldPath: metadata.namespace } }] }
         - name: teams
           configMap: { name: gateway-teams }
         - name: keys
