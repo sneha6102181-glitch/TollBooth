@@ -1,0 +1,23 @@
+# OpenCost: per-workload cost allocation. Prices come from config/pricing.yaml.
+#
+# NOTE: OpenCost re-exports kube-state-metrics series (kube_pod_container_resource_requests,
+# kube_pod_labels, ...). emitKsmV1MetricsOnly=true did NOT stop that in 1.121 (verified), so
+# every Tollbooth rule selects job="kube-state-metrics" explicitly. Without that filter CPU
+# requests were counted twice and pool utilisation was understated by half.
+opencost:
+  exporter:
+    defaultClusterId: tollbooth-kind
+    resources:
+      requests: { cpu: 20m, memory: 96Mi }
+      limits: { memory: 384Mi }
+  prometheus:
+    internal:
+      enabled: true
+      serviceName: kps-prometheus
+      namespaceName: monitoring
+      port: 9090
+  metrics:
+    serviceMonitor:
+      enabled: true
+      honorLabels: true   # keep OpenCost's own namespace/pod labels (the workload's), not the scrape target's
+  ui: { enabled: false }  # Grafana is the UI; saves ~100 MB

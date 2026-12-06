@@ -1,0 +1,156 @@
+# kube-prometheus-stack trimmed for a 16 GB laptop running kind.
+fullnameOverride: kps
+
+# kind doesn't expose these control-plane components on scrapeable endpoints;
+# leaving them on just produces permanently-down targets and noisy alerts.
+kubeEtcd: { enabled: false }
+kubeControllerManager: { enabled: false }
+kubeScheduler: { enabled: false }
+kubeProxy: { enabled: false }
+nodeExporter: { enabled: false }   # node-level host metrics aren't needed for cost/LLM views
+
+defaultRules:
+  rules:
+    etcd: false
+    kubeControllerManager: false
+    kubeProxy: false
+    kubeSchedulerAlerting: false
+    kubeSchedulerRecording: false
+    node: false
+    nodeExporterAlerting: false
+    nodeExporterRecording: false
+    windows: false
+    kubeApiserverBurnrate: false     # expensive SLO rules, irrelevant here
+    kubeApiserverHistogram: false
+    kubeApiserverSlos: false
+
+kube-state-metrics:
+  # expose our labels on kube_*_labels so cost can be grouped by model pool / cost center
+  metricLabelsAllowlist:
+    - pods=[tollbooth.dev/pool,app.kubernetes.io/name]
+    - deployments=[tollbooth.dev/pool]
+    - namespaces=[tollbooth.dev/cost-center]
+  resources:
+    requests: { cpu: 10m, memory: 32Mi }
+    limits: { memory: 128Mi }
+
+prometheusOperator:
+  resources:
+    requests: { cpu: 10m, memory: 48Mi }
+    limits: { memory: 128Mi }
+
+prometheus:
+  service:
+    type: NodePort
+    nodePort: 30900          # localhost:9090 via kind port mapping
+  prometheusSpec:
+    scrapeInterval: 15s
+    evaluationInterval: 15s
+    retention: 7d
+    retentionSize: 3GB
+    # pick up every ServiceMonitor/PodMonitor/PrometheusRule in the cluster,
+    # not only ones labelled for this Helm release
+    serviceMonitorSelectorNilUsesHelmValues: false
+    podMonitorSelectorNilUsesHelmValues: false
+    ruleSelectorNilUsesHelmValues: false
+    probeSelectorNilUsesHelmValues: false
+    resources:
+      requests: { cpu: 100m, memory: 384Mi }
+      limits: { memory: 1Gi }
+    storageSpec:
+      volumeClaimTemplate:
+        spec:
+          accessModes: [ReadWriteOnce]
+          resources: { requests: { storage: 4Gi } }
+
+alertmanager:
+  alertmanagerSpec:
+    resources:
+      requests: { cpu: 10m, memory: 32Mi }
+      limits: { memory: 96Mi }
+  config:
+    route:
+      receiver: "null"
+      group_by: [alertname, team, namespace]
+      group_wait: 10s
+      group_interval: 1m
+      repeat_interval: 4h
+      routes:
+        - receiver: "null"
+          matchers: ['alertname = "Watchdog"']
+    receivers:
+      - name: "null"     # phase 6 adds the SRE agent webhook receiver
+
+grafana:
+  # Memory trim (measured 2026-12-06: Grafana 462MB of a 512Mi limit, its two sidecars ~170MB):
+  # skip the ~30 bundled kube-prometheus dashboards and provision datasources statically,
+  # so only the dashboards sidecar (which loads Tollbooth's dashboards-as-code) remains.
+  defaultDashboardsEnabled: false
+  service:
+    type: NodePort
+    nodePort: 30300          # localhost:3000
+  admin:
+    existingSecret: grafana-admin
+    userKey: admin-user
+    passwordKey: admin-password
+  initChownData: { enabled: false }
+  persistence: { enabled: false }   # dashboards and datasources are code; nothing to persist
+  resources:
+    # Grafana 13 was OOMKilled at a 256Mi limit during startup (observed 2026-12-06).
+    requests: { cpu: 20m, memory: 256Mi }
+    limits: { memory: 640Mi }
+  grafana.ini:
+    auth.anonymous:          # read-only browsing for demos; editing needs the admin login
+      enabled: true
+      org_role: Viewer
+    analytics: { reporting_enabled: false, check_for_updates: false }
+    dashboards:
+      default_home_dashboard_path: /tmp/dashboards/Tollbooth/tollbooth-unit-economics.json
+  sidecar:
+    datasources: { enabled: false }
+    dashboards:
+      enabled: true
+      label: grafana_dashboard
+      searchNamespace: ALL
+      folderAnnotation: grafana_folder
+      provider: { foldersFromFilesStructure: true }
+      resources:
+        requests: { cpu: 5m, memory: 48Mi }
+        limits: { memory: 128Mi }
+  datasources:
+    datasources.yaml:
+      apiVersion: 1
+      datasources:
+        - name: Prometheus
+          uid: prometheus
+          type: prometheus
+          url: http://kps-prometheus.monitoring.svc:9090
+          isDefault: true
+          jsonData: { timeInterval: 15s }
+        - name: Alertmanager
+          uid: alertmanager
+          type: alertmanager
+          url: http://kps-alertmanager.monitoring.svc:9093
+          jsonData: { implementation: prometheus }
+        - name: Loki
+          uid: loki
+          type: loki
+          url: http://loki.monitoring.svc:3100
+          jsonData:
+            derivedFields:   # gateway logs carry trace_id -> jump to the trace in Tempo
+              - name: trace_id
+                matcherType: label        # structured metadata set by Alloy
+                matcherRegex: trace_id
+                datasourceUid: tempo
+                url: "$${__value.raw}"
+        - name: Tempo
+          uid: tempo
+          type: tempo
+          url: http://tempo.monitoring.svc:3200
+          jsonData:
+            tracesToLogsV2:
+              datasourceUid: loki
+              filterByTraceID: true
+              customQuery: true
+              query: '{namespace="gateway"} | trace_id="$${__trace.traceId}"'
+            serviceMap: { datasourceUid: prometheus }

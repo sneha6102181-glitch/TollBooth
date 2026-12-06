@@ -1,0 +1,25 @@
+# Simulated cloud prices: the ONE place prices are defined.
+#
+# This file is a Helm values overlay for OpenCost (`make observability` passes it
+# with -f). OpenCost multiplies each container's allocation, max(request, usage),
+# by these prices; every cost figure in Grafana and the weekly report derives
+# from them via Prometheus recording rules (deploy/platform/observability).
+#
+# Values are OpenCost's default "custom provider" on-demand rates, which are
+# derived from AWS general-purpose (m5-class) list prices. They're illustrative,
+# not a quote; change them here to model another provider or a discount.
+opencost:
+  customPricing:
+    enabled: true
+    provider: custom
+    costModel:
+      description: "Tollbooth simulated on-demand pricing (OpenCost defaults, AWS m5-derived)"
+      CPU: "0.031611"            # USD per vCPU-hour
+      spotCPU: "0.006655"
+      RAM: "0.004237"            # USD per GiB-hour
+      spotRAM: "0.000892"
+      GPU: "0.95"                # USD per GPU-hour (unused: CPU-only cluster)
+      storage: "0.00005479452"   # USD per GiB-hour (= $0.04 per GiB-month)
+      zoneNetworkEgress: "0.01"
+      regionNetworkEgress: "0.01"
+      internetNetworkEgress: "0.12"

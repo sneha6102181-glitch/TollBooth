@@ -17,11 +17,15 @@ if [[ ! -f .secrets/api-keys.env ]]; then
   done > .secrets/api-keys.env
   echo "[secrets] generated API keys in .secrets/api-keys.env"
 fi
+[[ -f .secrets/grafana-password ]] || rand 20 > .secrets/grafana-password
 PGPW=$(cat .secrets/postgres-password); VKPW=$(cat .secrets/valkey-password)
 
-for ns in data gateway; do
+for ns in data gateway monitoring; do
   $K create namespace "$ns" --dry-run=client -o yaml | $K apply -f - >/dev/null
 done
+# monitoring runs third-party charts that don't all meet "restricted"; enforce baseline, warn on restricted
+$K label namespace monitoring --overwrite pod-security.kubernetes.io/enforce=baseline \
+  pod-security.kubernetes.io/warn=restricted tollbooth.dev/cost-center=platform-observability >/dev/null
 apply() { $K "$@" --dry-run=client -o yaml | $K apply -f - >/dev/null; }
 apply -n data create secret generic postgres-credentials --from-literal=username=tollbooth --from-literal=password="$PGPW"
 apply -n data create secret generic valkey-credentials --from-literal=password="$VKPW"
@@ -29,4 +33,6 @@ apply -n gateway create secret generic gateway-backends \
   --from-literal=DATABASE_URL="postgres://tollbooth:${PGPW}@postgres.data.svc:5432/tollbooth?sslmode=disable" \
   --from-literal=REDIS_PASSWORD="$VKPW"
 apply -n gateway create secret generic api-keys --from-file=api-keys.env=.secrets/api-keys.env
+apply -n monitoring create secret generic grafana-admin --from-literal=admin-user=admin \
+  --from-literal=admin-password="$(cat .secrets/grafana-password)"
 echo "[secrets] applied"
